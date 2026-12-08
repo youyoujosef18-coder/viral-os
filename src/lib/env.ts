@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolveEnv } from "./env-resolve";
 
 /**
  * Central, validated environment configuration.
@@ -73,7 +74,7 @@ let cached: Env | null = null;
 
 export function env(): Env {
   if (cached) return cached;
-  const parsed = schema.safeParse(process.env);
+  const parsed = schema.safeParse(resolveEnv(process.env));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid environment configuration: ${issues}`);

@@ -9,13 +9,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import postgres from "postgres";
 import IORedis from "ioredis";
+import { resolveEnv } from "../src/lib/env-resolve";
 
 const run = promisify(execFile);
 type Level = "PASS" | "WARN" | "FAIL";
 const results: { level: Level; area: string; message: string }[] = [];
 const add = (level: Level, area: string, message: string) => results.push({ level, area, message });
 const strict = process.argv.includes("--strict");
-const env = process.env;
+const env = resolveEnv(process.env);
 const isProd = env.NODE_ENV === "production" || strict;
 
 const EXPECTED_TABLES = ["profiles", "local_auth_users", "sessions", "platform_connections", "oauth_states", "media_assets", "content_projects", "project_versions", "scripts", "script_versions", "research_runs", "ideas", "keyword_lists", "keywords", "trend_items", "trend_watchlists", "competitors", "competitor_content", "thumbnails", "video_analyses", "posts", "post_targets", "publish_events", "workflows", "workflow_runs", "agents", "agent_runs", "metric_snapshots", "experiments", "notifications", "activity_log", "clip_jobs", "clips"];

@@ -1,10 +1,10 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { env } from "../env";
 import { serviceDb, schema } from "../db/client";
 import { hashPassword, randomToken, sha256, verifyPassword } from "../crypto";
-import { attachInviteUser, audit, checkSignupAllowed, consumeInvite, isOwnerEmail } from "../services/admin";
+import { attachInviteUser, audit, checkSignupAllowed, consumeInvite, isOwnerEmail, ownerEmails } from "../services/admin";
 import { logger } from "../logger";
 
 export const LOCAL_SESSION_COOKIE = "vos_session";
@@ -90,11 +90,23 @@ async function ensureProfile(user: SessionUser, opts: { displayName?: string; ti
   const owner = isOwnerEmail(user.email);
   if (!existing) {
     if (!opts.viaSignup) await checkSignupAllowed(user.email, null);
-    await db
-      .insert(schema.profiles)
-      .values({ id: user.id, email: user.email, displayName: opts.displayName ?? user.email.split("@")[0], timezone: opts.timezone ?? "UTC", role: owner ? "owner" : "user" })
-      .onConflictDoNothing();
+    // Without OWNER_EMAIL, the first account in an empty workspace becomes the owner. The advisory
+    // lock makes "is there an owner yet?" and the insert one step, so two sign-ups can't both win.
+    const firstOwner = await db.transaction(async (tx) => {
+      let isFirst = false;
+      if (!owner && ownerEmails().length === 0) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext('viral-os:first-owner'))`);
+        const [anyOwner] = await tx.select({ id: schema.profiles.id }).from(schema.profiles).where(eq(schema.profiles.role, "owner")).limit(1);
+        isFirst = !anyOwner;
+      }
+      await tx
+        .insert(schema.profiles)
+        .values({ id: user.id, email: user.email, displayName: opts.displayName ?? user.email.split("@")[0], timezone: opts.timezone ?? "UTC", role: owner || isFirst ? "owner" : "user" })
+        .onConflictDoNothing();
+      return isFirst;
+    });
     if (owner) await audit(user.id, "owner_granted", user.id, { email: user.email, via: "OWNER_EMAIL" });
+    if (firstOwner) await audit(user.id, "owner_granted", user.id, { email: user.email, via: "first_account" });
     return;
   }
   if (existing.disabledAt) throw new AuthError(DISABLED_MESSAGE, 403);

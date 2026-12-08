@@ -2,7 +2,13 @@
  * Owner console: owner checks, sign-up modes and invites, disabling and deleting accounts, usage
  * metering, read-only content access with audit, and the database grants that keep this owner-only.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// signUp() sets the session cookie; outside a request there is no cookie store, so give it a no-op one.
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => undefined, set: () => {}, delete: () => {} }),
+  headers: async () => new Headers(),
+}));
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { schema, serviceDb, withUser } from "@/lib/db/client";
@@ -232,5 +238,46 @@ describe("viewing a user's content", () => {
     expect(log.filter((l) => l.action === "content_viewed").map((l) => (l.detail as { type: string }).type).sort()).toEqual(["clips", "media", "posts"]);
     const rows = await serviceDb().select().from(schema.adminAuditLog).where(and(eq(schema.adminAuditLog.actorId, owner.id), eq(schema.adminAuditLog.targetUserId, user.id)));
     expect(rows.length).toBe(3);
+  });
+});
+
+describe("first owner without OWNER_EMAIL", () => {
+  async function withNoOwners(fn: () => Promise<void>) {
+    const owners = await serviceDb().select({ id: schema.profiles.id }).from(schema.profiles).where(eq(schema.profiles.role, "owner"));
+    await serviceDb().update(schema.profiles).set({ role: "user" }).where(eq(schema.profiles.role, "owner"));
+    try {
+      await fn();
+    } finally {
+      await serviceDb().update(schema.profiles).set({ role: "user" }).where(eq(schema.profiles.role, "owner"));
+      for (const o of owners) await serviceDb().update(schema.profiles).set({ role: "owner" }).where(eq(schema.profiles.id, o.id));
+    }
+  }
+  const roleOf = async (email: string) => (await serviceDb().select({ role: schema.profiles.role }).from(schema.profiles).where(eq(schema.profiles.email, email)))[0]?.role;
+
+  it("the first account becomes owner, exactly once even when sign-ups race", async () => {
+    const { signUp } = await import("@/lib/auth/session");
+    await withNoOwners(async () => {
+      const tag = Date.now();
+      const emails = Array.from({ length: 5 }, (_, i) => `race${i}-${tag}@x.test`);
+      await Promise.all(emails.map((email) => signUp({ email, password: "first-owner-pass-123" })));
+      const roles = await Promise.all(emails.map(roleOf));
+      expect(roles.filter((r) => r === "owner")).toHaveLength(1);
+      const later = `later-${tag}@x.test`;
+      await signUp({ email: later, password: "first-owner-pass-123" });
+      expect(await roleOf(later)).toBe("user");
+      const log = await listAudit(20);
+      expect(log.some((l) => l.action === "owner_granted" && (l.detail as { via?: string }).via === "first_account")).toBe(true);
+    });
+  });
+
+  it("with OWNER_EMAIL set, the first account is not made owner", async () => {
+    const { signUp } = await import("@/lib/auth/session");
+    process.env.OWNER_EMAIL = "someone-else@x.test";
+    resetEnvCache();
+    await withNoOwners(async () => {
+      const email = `notowner-${Date.now()}@x.test`;
+      await signUp({ email, password: "first-owner-pass-123" });
+      expect(await roleOf(email)).toBe("user");
+    });
   });
 });

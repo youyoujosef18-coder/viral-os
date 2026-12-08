@@ -11,15 +11,18 @@ import path from "node:path";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { createClient } from "@supabase/supabase-js";
+import { resolveEnv } from "../src/lib/env-resolve";
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const env = resolveEnv(process.env);
+  const url = env.DATABASE_URL;
   if (!url && process.argv.includes("--if-configured")) {
     console.warn("! DATABASE_URL is not set: skipping database migrations. Sign-in will not work until it is set.");
     return;
   }
   if (!url) throw new Error("DATABASE_URL is not set");
-  const client = postgres(url, { max: 1, onnotice: () => {}, prepare: process.env.DATABASE_POOLER !== "true" });
+  const client = postgres(url, { max: 1, onnotice: () => {}, prepare: env.DATABASE_POOLER !== "true" });
   try {
     const bootstrap = readFileSync(path.join(process.cwd(), "db/bootstrap.sql"), "utf8");
     await client.unsafe(bootstrap);
@@ -29,6 +32,19 @@ async function main() {
   } finally {
     await client.end();
   }
+  await ensureStorageBucket(env);
+}
+
+/** Creates the private media bucket when uploads go to Supabase Storage. */
+async function ensureStorageBucket(env: Record<string, string | undefined>) {
+  if (env.STORAGE_PROVIDER !== "supabase" || !env.NEXT_PUBLIC_SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return;
+  const bucket = env.SUPABASE_STORAGE_BUCKET || "media";
+  const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+  const { data } = await supabase.storage.getBucket(bucket);
+  if (data) return console.log(`✓ storage bucket "${bucket}" exists`);
+  const { error } = await supabase.storage.createBucket(bucket, { public: false });
+  if (error && !/already exists/i.test(error.message)) throw new Error(`Could not create storage bucket "${bucket}": ${error.message}`);
+  console.log(`✓ storage bucket "${bucket}" created`);
 }
 
 main().catch((err) => {
