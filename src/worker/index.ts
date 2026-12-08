@@ -18,6 +18,7 @@ import { refreshCompetitor } from "../lib/services/competitors";
 import { getValidAccessToken } from "../lib/services/connections";
 import { serviceDb, schema, closeDb } from "../lib/db/client";
 import { logger } from "../lib/logger";
+import { loadConfigOverrides } from "../lib/services/config";
 
 const workers: Worker[] = [];
 let pollTimer: NodeJS.Timeout | null = null;
@@ -48,6 +49,7 @@ export async function heartbeat() {
 /** Runs every minute: if Redis lost its data (restart without persistence, failover, flush), this restores it. */
 async function upkeep() {
   try {
+    await loadConfigOverrides();
     await heartbeat();
     await ensureSchedules();
   } catch (err) {
@@ -112,6 +114,8 @@ async function cleanup() {
 }
 
 async function start() {
+  // Keys the owner saved in the app (AI, YouTube, Redis…) apply to the worker too.
+  await loadConfigOverrides(true);
   const connection = redisConnectionOptions();
   if (!connection) {
     logger.warn("REDIS_URL not set: running in Postgres polling mode (30s). Configure Redis for production.");

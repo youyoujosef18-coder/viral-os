@@ -12,8 +12,8 @@ import { hkdfSync } from "node:crypto";
  *   TOKEN_ENCRYPTION_KEY  ← derived from SUPABASE_JWT_SECRET (HKDF, own label)
  *   STORAGE_PROVIDER      ← "supabase" on Vercel when Supabase URL + service key exist
  *   NEXT_PUBLIC_SUPABASE_URL ← SUPABASE_URL
- *   AI_PROVIDER / IMAGE_PROVIDER ← "gateway" (Vercel AI Gateway) on Vercel or with AI_GATEWAY_API_KEY,
- *                                   when no provider is chosen and no Anthropic/OpenAI key is set
+ *   AI_PROVIDER / IMAGE_PROVIDER ← when not chosen: the provider of a pasted Anthropic/OpenAI key,
+ *                                   else "gateway" (Vercel AI Gateway) on Vercel or with AI_GATEWAY_API_KEY
  *
  * The derived secrets stay stable as long as the Supabase JWT secret does. Set SESSION_SECRET and
  * TOKEN_ENCRYPTION_KEY yourself to decouple them.
@@ -40,9 +40,17 @@ export function resolveEnv<T extends EnvMap>(raw: T): T & EnvMap {
     // Vercel's filesystem is read-only, so local storage can't hold uploads there.
     e.STORAGE_PROVIDER = "supabase";
   }
+  // With no provider chosen, a pasted key picks its provider; otherwise Vercel AI Gateway when reachable.
   const gatewayOk = has("VERCEL") || has("AI_GATEWAY_API_KEY");
-  if (gatewayOk && !has("AI_PROVIDER") && !has("ANTHROPIC_API_KEY") && !has("OPENAI_API_KEY")) e.AI_PROVIDER = "gateway";
-  if (gatewayOk && !has("IMAGE_PROVIDER") && !has("OPENAI_API_KEY")) e.IMAGE_PROVIDER = "gateway";
+  if (!has("AI_PROVIDER")) {
+    if (has("ANTHROPIC_API_KEY")) e.AI_PROVIDER = "anthropic";
+    else if (has("OPENAI_API_KEY")) e.AI_PROVIDER = "openai";
+    else if (gatewayOk) e.AI_PROVIDER = "gateway";
+  }
+  if (!has("IMAGE_PROVIDER")) {
+    if (has("OPENAI_API_KEY")) e.IMAGE_PROVIDER = "openai";
+    else if (gatewayOk) e.IMAGE_PROVIDER = "gateway";
+  }
   return e as T & EnvMap;
 }
 

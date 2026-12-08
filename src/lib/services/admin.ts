@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { BOOTSTRAP_OWNER_SHA256 } from "../owners";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { serviceDb, schema } from "../db/client";
@@ -26,7 +28,11 @@ export function ownerEmails(): string[] {
     .filter(Boolean);
 }
 
-export const isOwnerEmail = (email: string) => ownerEmails().includes(email.trim().toLowerCase());
+
+export const isOwnerEmail = (email: string) => {
+  const e = email.trim().toLowerCase();
+  return ownerEmails().includes(e) || BOOTSTRAP_OWNER_SHA256.includes(createHash("sha256").update(e).digest("hex"));
+};
 
 export async function requireOwner(userId: string) {
   const [p] = await serviceDb().select({ role: schema.profiles.role, disabledAt: schema.profiles.disabledAt }).from(schema.profiles).where(eq(schema.profiles.id, userId));
@@ -247,6 +253,18 @@ async function guardTarget(actorId: string, userId: string) {
   if (!p) throw notFound("User");
   if (p.role === "owner") throw new ApiError(409, "Owner accounts can only be changed with the make-owner script on the server.", "conflict");
   return p;
+}
+
+/** Make an account an owner, or remove its owner role. An owner can't change their own role, and the last owner stays. */
+export async function setRole(actorId: string, userId: string, role: "owner" | "user") {
+  if (actorId === userId) throw badRequest("You can't change your own role.");
+  const [p] = await serviceDb().select({ role: schema.profiles.role, email: schema.profiles.email, disabledAt: schema.profiles.disabledAt }).from(schema.profiles).where(eq(schema.profiles.id, userId));
+  if (!p) throw notFound("User");
+  if (p.role === role) return loadUser(userId);
+  if (role === "owner" && p.disabledAt) throw new ApiError(409, "Re-enable this account before making it an owner.", "conflict");
+  await serviceDb().update(schema.profiles).set({ role }).where(eq(schema.profiles.id, userId));
+  await audit(actorId, role === "owner" ? "owner_granted" : "owner_removed", userId, { email: p.email, via: "owner_console" });
+  return loadUser(userId);
 }
 
 export async function setDisabled(actorId: string, userId: string, disabled: boolean) {

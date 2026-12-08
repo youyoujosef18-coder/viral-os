@@ -7,6 +7,7 @@ import { env } from "../env";
 import { rateLimit } from "./rate-limit";
 import { logger } from "../logger";
 import { runAsUser } from "../usage";
+import { loadConfigOverrides } from "../services/config";
 
 type Ctx<P> = { req: NextRequest; user: SessionUser; params: P };
 type Options = { rateLimit?: { limit: number; windowSeconds: number; bucket: string } };
@@ -71,6 +72,7 @@ export function route<P extends Record<string, string> = Record<string, string>>
     try {
       // Authenticated handlers are always request-time; never let the build try to prerender them.
       await connection();
+      await loadConfigOverrides();
       if (!sameOrigin(req)) throw new ApiError(403, "Cross-origin request rejected", "forbidden");
       const user = await requireUser();
       if (options.rateLimit) {

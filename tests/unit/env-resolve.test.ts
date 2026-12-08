@@ -49,10 +49,11 @@ describe("resolveEnv picks Vercel AI Gateway", () => {
     expect(e.AI_PROVIDER).toBe("gateway");
     expect(e.IMAGE_PROVIDER).toBe("gateway");
   });
-  it("an explicit provider or an Anthropic/OpenAI key keeps the existing setup", () => {
-    expect(resolveEnv({ VERCEL: "1", AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "k" }).AI_PROVIDER).toBe("anthropic");
-    expect(resolveEnv({ VERCEL: "1", OPENAI_API_KEY: "k" }).AI_PROVIDER).toBeUndefined();
-    expect(resolveEnv({ VERCEL: "1", OPENAI_API_KEY: "k" }).IMAGE_PROVIDER).toBeUndefined();
+  it("an explicit provider wins; a pasted Anthropic/OpenAI key picks its own provider", () => {
+    expect(resolveEnv({ VERCEL: "1", AI_PROVIDER: "openai", ANTHROPIC_API_KEY: "k" }).AI_PROVIDER).toBe("openai");
+    expect(resolveEnv({ VERCEL: "1", ANTHROPIC_API_KEY: "k" }).AI_PROVIDER).toBe("anthropic");
+    expect(resolveEnv({ VERCEL: "1", ANTHROPIC_API_KEY: "k" }).IMAGE_PROVIDER).toBe("gateway");
+    expect(resolveEnv({ VERCEL: "1", OPENAI_API_KEY: "k" })).toMatchObject({ AI_PROVIDER: "openai", IMAGE_PROVIDER: "openai" });
   });
   it("off Vercel, only an AI_GATEWAY_API_KEY turns it on", () => {
     expect(resolveEnv({}).AI_PROVIDER).toBeUndefined();

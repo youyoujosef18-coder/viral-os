@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { resolveEnv } from "./env-resolve";
+import { getConfigOverrides } from "./config-overrides";
 
 /**
  * Central, validated environment configuration.
@@ -78,13 +79,31 @@ let cached: Env | null = null;
 
 export function env(): Env {
   if (cached) return cached;
-  const parsed = schema.safeParse(resolveEnv(process.env));
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-    throw new Error(`Invalid environment configuration: ${issues}`);
+  // Settings saved by the owner in the app take precedence over the server environment.
+  const overrides = getConfigOverrides();
+  if (Object.keys(overrides).length) {
+    const withOverrides = parseEnv(overrides);
+    if (withOverrides.success) return (cached = withOverrides.data);
+    console.error("Ignoring in-app settings that don't validate:", describeIssues(withOverrides.error));
   }
+  const parsed = parseEnv({});
+  if (!parsed.success) throw new Error(`Invalid environment configuration: ${describeIssues(parsed.error)}`);
   cached = parsed.data;
   return cached;
+}
+
+function parseEnv(extra: Record<string, string>) {
+  return schema.safeParse(resolveEnv({ ...process.env, ...extra }));
+}
+
+function describeIssues(error: z.ZodError) {
+  return error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+}
+
+/** Checks a candidate set of in-app settings before saving; returns the problems, or null when valid. */
+export function validateOverrides(candidate: Record<string, string>): string | null {
+  const r = parseEnv(candidate);
+  return r.success ? null : describeIssues(r.error);
 }
 
 /** For tests: drop the cached env so changes to process.env take effect. */

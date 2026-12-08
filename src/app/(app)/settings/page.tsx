@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -117,6 +118,8 @@ function ConnectionsTab() {
 
 function IntegrationsTab() {
   const integ = useApiQuery<Integrations>(["integrations"], "/api/v1/integrations");
+  // Own cache key, like the owner console: the top bar's shared ["me"] entry can resolve before hydration.
+  const me = useApiQuery<{ role?: string }>(["me", "settings-owner"], "/api/v1/me");
   if (integ.isLoading || !integ.data) return <Panel><SkeletonRows /></Panel>;
   const s = integ.data.status;
   const items: [string, boolean, string, string][] = [
@@ -130,6 +133,12 @@ function IntegrationsTab() {
   ];
   return (
     <div className="space-y-4">
+      {me.data?.role === "owner" && (
+        <Panel className="flex flex-wrap items-center justify-between gap-3 p-5">
+          <p className="text-[13px] text-muted">You can paste API keys for these in the owner console instead of the hosting dashboard.</p>
+          <Link href="/admin?tab=keys" className="text-[13px] font-medium text-violet hover:underline">Open Keys &amp; integrations</Link>
+        </Panel>
+      )}
       <Panel>
         <ul className="divide-y divide-line-soft">
           {items.map(([name, ok, what, how]) => (

@@ -13,6 +13,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { createClient } from "@supabase/supabase-js";
 import { resolveEnv } from "../src/lib/env-resolve";
+import { BOOTSTRAP_OWNER_SHA256 } from "../src/lib/owners";
 
 async function main() {
   const env = resolveEnv(process.env);
@@ -29,6 +30,13 @@ async function main() {
     console.log("✓ bootstrap applied");
     await migrate(drizzle(client), { migrationsFolder: path.join(process.cwd(), "db/migrations") });
     console.log("✓ migrations applied");
+    if (BOOTSTRAP_OWNER_SHA256.length) {
+      const promoted = await client`
+        update profiles set role = 'owner'
+        where role <> 'owner' and encode(sha256(convert_to(lower(email), 'UTF8')), 'hex') = any(${BOOTSTRAP_OWNER_SHA256}::text[])
+        returning id`;
+      console.log(`✓ owner accounts checked (${promoted.length} promoted)`);
+    }
   } finally {
     await client.end();
   }

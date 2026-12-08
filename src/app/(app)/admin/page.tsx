@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ShieldCheck, Users, Link2, Copy, Ban, History } from "lucide-react";
+import { ShieldCheck, Users, Link2, Copy, Ban, History, KeyRound } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useAction, useApiQuery } from "@/lib/client/hooks";
 import { Badge, Button, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Panel, PanelHeader, Select, SkeletonRows, Tabs } from "@/components/ui/primitives";
@@ -35,6 +35,8 @@ export const ACTION_LABEL: Record<string, string> = {
   user_deleted: "Deleted an account",
   owner_granted: "Became owner",
   owner_revoked: "Owner role removed",
+  owner_removed: "Owner role removed",
+  config_changed: "Changed keys & integrations",
 };
 
 export function auditDetail(a: AuditEntry) {
@@ -43,7 +45,8 @@ export function auditDetail(a: AuditEntry) {
   if (a.action === "content_viewed") return `${d.type} (${d.count} ${d.count === 1 ? "item" : "items"})`;
   if (a.action === "media_opened") return String(d.filename ?? "");
   if (a.action === "invite_created") return d.email ? `for ${d.email}` : "open invite";
-  if (a.action === "owner_granted") return `via ${d.via}`;
+  if (a.action === "owner_granted") return `via ${String(d.via).replace("_", " ")}`;
+  if (a.action === "config_changed") return (a.detail.keys as string[] | undefined)?.join(", ") ?? "";
   if (a.action === "user_deleted") return `${d.filesRemoved ?? 0} of ${d.files ?? 0} files removed`;
   return "";
 }
@@ -58,7 +61,11 @@ export default function AdminPage() {
   // Own cache key: the top bar loads ["me"] outside this page's Suspense boundary, and branching the first
   // render on that shared entry would differ from the server HTML when it resolves first (hydration mismatch).
   const { data: me, isLoading } = useApiQuery<{ role?: string }>(["me", "owner-gate"], "/api/v1/me");
-  const [tab, setTab] = React.useState("users");
+  // ?tab= opens a tab directly. Safe for hydration: the first render is the loading skeleton either way.
+  const [tab, setTab] = React.useState(() => {
+    const t = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("tab");
+    return t && ["users", "keys", "signup", "log"].includes(t) ? t : "users";
+  });
   if (isLoading) return <SkeletonRows />;
   if (me?.role !== "owner") {
     return (
@@ -70,8 +77,9 @@ export default function AdminPage() {
   return (
     <div>
       <PageHeader title="Owner console" description="Control who can join, manage accounts and see how the workspace is used. Everything you do here, including every look at someone's content, is recorded in the access log." />
-      <Tabs value={tab} onValueChange={setTab} items={[{ value: "users", label: "Users" }, { value: "signup", label: "Sign-up and invites" }, { value: "log", label: "Access log" }]}>
+      <Tabs value={tab} onValueChange={setTab} items={[{ value: "users", label: "Users" }, { value: "keys", label: "Keys & integrations" }, { value: "signup", label: "Sign-up and invites" }, { value: "log", label: "Access log" }]}>
         {tab === "users" && <UsersTab />}
+        {tab === "keys" && <KeysTab />}
         {tab === "signup" && <SignupTab />}
         {tab === "log" && <AuditTab />}
       </Tabs>
@@ -125,6 +133,96 @@ function UsersTab() {
         />
       )}
     </Panel>
+  );
+}
+
+type ConfigField = {
+  key: string;
+  label: string;
+  group: string;
+  secret: boolean;
+  options?: string[];
+  help: string;
+  source: "app" | "server" | "automatic" | "default" | null;
+  set: boolean;
+  value: string | null;
+  hint: string | null;
+};
+
+const SOURCE_COPY = { app: "Saved here", server: "From the server", automatic: "Automatic", default: "Default" } as const;
+
+function KeysTab() {
+  const data = useApiQuery<{ fields: ConfigField[] }>(["admin-config"], "/api/v1/admin/config");
+  const [draft, setDraft] = React.useState<Record<string, string | null>>({});
+  const save = useAction((values: Record<string, string | null>) => api.put<{ fields: ConfigField[] }>("/api/v1/admin/config", { values }), {
+    invalidate: [["admin-config"], ["integrations"]],
+    success: "Saved. New keys apply within a minute.",
+    onSuccess: () => setDraft({}),
+  });
+  const fields = data.data?.fields ?? [];
+  const groups = [...new Set(fields.map((f) => f.group))];
+  const changed = Object.keys(draft).length;
+
+  if (data.isLoading) return <Panel className="pt-4"><SkeletonRows /></Panel>;
+  if (data.error) return <ErrorState error={data.error} />;
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) save.mutate(draft);
+      }}
+    >
+      <Panel>
+        <PanelHeader
+          title="Keys & integrations"
+          description="Paste API keys here instead of the hosting dashboard. Keys are stored encrypted and never shown again, only their last four characters. Values saved here replace the server's own settings; clear one to fall back to the server's."
+          actions={<Button type="submit" variant="primary" size="sm" disabled={!changed} loading={save.isPending}><KeyRound /> Save changes{changed ? ` (${changed})` : ""}</Button>}
+        />
+      </Panel>
+      {groups.map((g) => (
+        <Panel key={g}>
+          <PanelHeader title={g} />
+          <div className="grid gap-4 border-t border-line-soft p-5 md:grid-cols-2">
+            {fields.filter((f) => f.group === g).map((f) => {
+              const id = `cfg-${f.key}`;
+              const pending = f.key in draft;
+              const status = f.set ? (f.secret ? `Set${f.hint ? `, ${f.hint}` : ""}` : `Current: ${f.value}`) : "Not set";
+              return (
+                <Field key={f.key} label={f.label} htmlFor={id} hint={f.help}>
+                  <div className="flex gap-2">
+                    {f.options ? (
+                      <Select id={id} value={pending ? draft[f.key] ?? "" : f.source === "app" ? f.value ?? "" : ""} onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value || null }))}>
+                        <option value="">{f.source === "app" ? "Clear (use server or automatic)" : `Automatic${f.value ? ` (${f.value})` : ""}`}</option>
+                        {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                      </Select>
+                    ) : (
+                      <Input
+                        id={id}
+                        type={f.secret ? "password" : "text"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={f.set ? (f.secret ? "•••••••• (paste to replace)" : f.value ?? "") : "Not set"}
+                        value={pending ? draft[f.key] ?? "" : ""}
+                        onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                      />
+                    )}
+                    {f.source === "app" && !f.options && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setDraft((d) => ({ ...d, [f.key]: null }))} title="Remove the value saved here">Clear</Button>
+                    )}
+                  </div>
+                  <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
+                    {f.source && <Badge tone={f.source === "app" ? "violet" : f.source === "automatic" ? "cyan" : "neutral"}>{SOURCE_COPY[f.source]}</Badge>}
+                    {pending ? (draft[f.key] ? "Will be saved" : "Will be cleared") : status}
+                  </p>
+                </Field>
+              );
+            })}
+          </div>
+        </Panel>
+      ))}
+    </form>
   );
 }
 

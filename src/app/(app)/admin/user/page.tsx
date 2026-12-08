@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Ban, CheckCircle2, Eye, FileVideo, ImageIcon, Trash2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Ban, CheckCircle2, Eye, FileVideo, ImageIcon, Trash2, ShieldCheck, ShieldPlus, ShieldMinus } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useAction, useApiQuery, useMe } from "@/lib/client/hooks";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, HelpTip, Input, Panel, PanelHeader, SkeletonRows, Tabs } from "@/components/ui/primitives";
@@ -47,16 +47,17 @@ function AdminUserView({ id }: { id: string }) {
   const { data: me } = useMe();
   const detail = useApiQuery<Detail>(["admin-user", id], `/api/v1/admin/users/${id}`);
   const [confirmDisable, setConfirmDisable] = React.useState(false);
+  const [confirmRole, setConfirmRole] = React.useState<"owner" | "user" | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [tab, setTab] = React.useState("usage");
   const inv = [["admin-user", id], ["admin-users"], ["admin-audit"], ["admin-audit", id]];
+  const changeRole = useAction((role: "owner" | "user") => api.patch(`/api/v1/admin/users/${id}`, { role }), { invalidate: inv, success: (r) => ((r as AdminUser).role === "owner" ? "Now an owner" : "Owner role removed"), onSuccess: () => setConfirmRole(null) });
   const toggle = useAction((disabled: boolean) => api.patch(`/api/v1/admin/users/${id}`, { disabled }), { invalidate: inv, success: (r) => ((r as AdminUser).disabledAt ? "Account disabled" : "Account re-enabled"), onSuccess: () => setConfirmDisable(false) });
 
   if (detail.isLoading) return <SkeletonRows />;
   if (detail.error) return <ErrorState error={detail.error} />;
   const u = detail.data!;
   const self = me?.id === u.id;
-  const protectedAccount = self || u.role === "owner";
   const yt = Object.fromEntries(u.youtubeByBucket.map((b) => [b.bucket, b]));
 
   return (
@@ -72,8 +73,10 @@ function AdminUserView({ id }: { id: string }) {
           <p className="mt-1 text-[13.5px] text-muted">{u.email}. Joined {fmtDate(u.createdAt)}. Last active {u.lastSeenAt ? fmtRelative(u.lastSeenAt) : "never"}.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {protectedAccount ? (
-            <p className="flex items-center gap-1.5 text-xs text-muted"><ShieldCheck className="size-4" />{self ? "This is your account." : "Owner accounts are managed with the make-owner script."}</p>
+          {self ? (
+            <p className="flex items-center gap-1.5 text-xs text-muted"><ShieldCheck className="size-4" />This is your account.</p>
+          ) : u.role === "owner" ? (
+            <Button onClick={() => setConfirmRole("user")}><ShieldMinus /> Remove owner role</Button>
           ) : (
             <>
               {u.disabledAt ? (
@@ -81,6 +84,7 @@ function AdminUserView({ id }: { id: string }) {
               ) : (
                 <Button onClick={() => setConfirmDisable(true)}><Ban /> Disable account</Button>
               )}
+              {!u.disabledAt && <Button onClick={() => setConfirmRole("owner")}><ShieldPlus /> Make owner</Button>}
               <Button variant="danger" onClick={() => setDeleting(true)}><Trash2 /> Delete account</Button>
             </>
           )}
@@ -130,6 +134,15 @@ function AdminUserView({ id }: { id: string }) {
         confirmLabel="Disable account"
         onConfirm={() => toggle.mutate(true)}
         loading={toggle.isPending}
+      />
+      <ConfirmDialog
+        open={confirmRole !== null}
+        onOpenChange={(o) => !o && setConfirmRole(null)}
+        title={confirmRole === "owner" ? `Make ${u.email} an owner?` : `Remove ${u.email}'s owner role?`}
+        description={confirmRole === "owner" ? "Owners can see every account's usage and content, change keys and integrations, disable or delete accounts, and manage other owners." : "They keep their account and content but lose access to the owner console."}
+        confirmLabel={confirmRole === "owner" ? "Make owner" : "Remove owner role"}
+        onConfirm={() => confirmRole && changeRole.mutate(confirmRole)}
+        loading={changeRole.isPending}
       />
       {deleting && <DeleteDialog user={u} onClose={() => setDeleting(false)} onDeleted={() => router.push("/admin")} />}
     </div>

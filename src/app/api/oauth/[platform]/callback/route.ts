@@ -2,10 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { completeOAuth } from "@/lib/services/oauth";
 import { PLATFORMS, type Platform } from "@/lib/providers/platforms";
+import { loadConfigOverrides } from "@/lib/services/config";
 import { logger } from "@/lib/logger";
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ platform: string }> }) {
   const { platform } = await ctx.params;
+  await loadConfigOverrides(); // platform credentials may be set in the owner console
   const back = (q: string) => NextResponse.redirect(new URL(`/settings?tab=connections&${q}`, req.url));
   const user = await getSessionUser();
   if (!user) return NextResponse.redirect(new URL("/login", req.url));
