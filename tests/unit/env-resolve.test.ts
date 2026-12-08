@@ -42,3 +42,20 @@ describe("resolveEnv (Vercel + Supabase Marketplace integration)", () => {
     expect(cleanPostgresUrl("postgres://u:p@h:6543/d?sslmode=require&pgbouncer=true&supa=x")).toBe("postgres://u:p@h:6543/d?sslmode=require");
   });
 });
+
+describe("resolveEnv picks Vercel AI Gateway", () => {
+  it("on Vercel with no AI keys, text and images use the gateway", () => {
+    const e = resolveEnv({ VERCEL: "1" });
+    expect(e.AI_PROVIDER).toBe("gateway");
+    expect(e.IMAGE_PROVIDER).toBe("gateway");
+  });
+  it("an explicit provider or an Anthropic/OpenAI key keeps the existing setup", () => {
+    expect(resolveEnv({ VERCEL: "1", AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "k" }).AI_PROVIDER).toBe("anthropic");
+    expect(resolveEnv({ VERCEL: "1", OPENAI_API_KEY: "k" }).AI_PROVIDER).toBeUndefined();
+    expect(resolveEnv({ VERCEL: "1", OPENAI_API_KEY: "k" }).IMAGE_PROVIDER).toBeUndefined();
+  });
+  it("off Vercel, only an AI_GATEWAY_API_KEY turns it on", () => {
+    expect(resolveEnv({}).AI_PROVIDER).toBeUndefined();
+    expect(resolveEnv({ AI_GATEWAY_API_KEY: "k" }).AI_PROVIDER).toBe("gateway");
+  });
+});

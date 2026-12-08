@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../../env";
 import { NotConfiguredError, ApiError } from "../../api/errors";
 import { recordUsage } from "../../usage";
+import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
 
 export type GenerateParams = { system: string; prompt: string; temperature?: number; maxTokens?: number };
 
@@ -61,6 +62,28 @@ class OpenAIProvider implements AIProvider {
   }
 }
 
+/** Vercel AI Gateway (OpenAI-compatible). The credential is read per call because the OIDC token rotates. */
+class GatewayProvider implements AIProvider {
+  name = "gateway";
+  lastUsage: AIProvider["lastUsage"] = null;
+  constructor(public model: string) {}
+  async generateText({ system, prompt, maxTokens = 4096 }: GenerateParams) {
+    const apiKey = gatewayCredential();
+    if (!apiKey) throw new NotConfiguredError("AI provider", "AI Gateway needs AI_GATEWAY_API_KEY when running outside Vercel.");
+    const client = new OpenAI({ apiKey, baseURL: GATEWAY_BASE_URL });
+    const res = await client.chat.completions.create({
+      model: this.model,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ],
+    });
+    this.lastUsage = { inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null };
+    return res.choices[0]?.message?.content ?? "";
+  }
+}
+
 let testProvider: AIProvider | null = null;
 /** Tests inject a deterministic provider. Never available in production. */
 export function setAIProviderForTests(p: AIProvider | null) {
@@ -68,13 +91,14 @@ export function setAIProviderForTests(p: AIProvider | null) {
 }
 
 export const AI_SETUP =
-  "Set AI_PROVIDER=anthropic with ANTHROPIC_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY) in the server environment, then restart.";
+  "On Vercel this uses Vercel AI Gateway automatically. Elsewhere set AI_GATEWAY_API_KEY, or AI_PROVIDER=anthropic with ANTHROPIC_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY), then restart.";
 
 export function getAIProvider(): AIProvider {
   const e = env();
   if (testProvider && e.NODE_ENV === "test") return testProvider;
   if (e.AI_PROVIDER === "anthropic" && e.ANTHROPIC_API_KEY) return new AnthropicProvider(e.ANTHROPIC_API_KEY, e.ANTHROPIC_MODEL);
   if (e.AI_PROVIDER === "openai" && e.OPENAI_API_KEY) return new OpenAIProvider(e.OPENAI_API_KEY, e.OPENAI_MODEL, e.OPENAI_BASE_URL);
+  if (e.AI_PROVIDER === "gateway" && (e.AI_GATEWAY_API_KEY || process.env.VERCEL)) return new GatewayProvider(e.AI_GATEWAY_MODEL);
   throw new NotConfiguredError("AI provider", AI_SETUP);
 }
 

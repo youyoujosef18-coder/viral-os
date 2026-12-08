@@ -2,6 +2,7 @@ import OpenAI from "openai";
 import { env } from "../../env";
 import { NotConfiguredError, ApiError } from "../../api/errors";
 import { recordUsage } from "../../usage";
+import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
 
 export interface ImageProvider {
   name: string;
@@ -33,7 +34,26 @@ export function getImageProvider(): ImageProvider {
       },
     };
   }
-  throw new NotConfiguredError("Image generation", "Set IMAGE_PROVIDER=openai and OPENAI_API_KEY. Thumbnail Lab concepts, analysis and uploads keep working without it.");
+  if (e.IMAGE_PROVIDER === "gateway" && (e.AI_GATEWAY_API_KEY || process.env.VERCEL)) {
+    return {
+      name: "gateway",
+      async generate(prompt, size) {
+        const apiKey = gatewayCredential();
+        if (!apiKey) throw new NotConfiguredError("Image generation", "AI Gateway needs AI_GATEWAY_API_KEY when running outside Vercel.");
+        try {
+          const client = new OpenAI({ apiKey, baseURL: GATEWAY_BASE_URL });
+          const res = await client.images.generate({ model: e.AI_GATEWAY_IMAGE_MODEL, prompt, size, n: 1 });
+          const b64 = res.data?.[0]?.b64_json;
+          if (!b64) throw new Error("No image returned");
+          await recordUsage("ai_call", 1, { detail: { provider: "gateway", model: e.AI_GATEWAY_IMAGE_MODEL, type: "image" } });
+          return Buffer.from(b64, "base64");
+        } catch (err) {
+          throw new ApiError(502, `Image generation failed: ${(err as Error).message}`, "image_provider_error");
+        }
+      },
+    };
+  }
+  throw new NotConfiguredError("Image generation", "On Vercel this uses Vercel AI Gateway automatically. Elsewhere set AI_GATEWAY_API_KEY, or IMAGE_PROVIDER=openai with OPENAI_API_KEY. Thumbnail Lab concepts, analysis and uploads keep working without it.");
 }
 
 export function isImageConfigured() {

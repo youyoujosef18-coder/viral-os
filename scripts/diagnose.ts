@@ -133,7 +133,7 @@ async function checkTools() {
 }
 
 function checkIntegrations() {
-  const ai = (env.AI_PROVIDER === "anthropic" && env.ANTHROPIC_API_KEY) || (env.AI_PROVIDER === "openai" && env.OPENAI_API_KEY);
+  const ai = (env.AI_PROVIDER === "anthropic" && env.ANTHROPIC_API_KEY) || (env.AI_PROVIDER === "openai" && env.OPENAI_API_KEY) || (env.AI_PROVIDER === "gateway" && (env.AI_GATEWAY_API_KEY || env.VERCEL));
   ai ? add("PASS", "integrations", `AI provider: ${env.AI_PROVIDER}`) : add("WARN", "integrations", "No AI provider: research, scripts, concepts, analyzer and agents show setup instructions");
   if (env.AI_PROVIDER === "mock") add("FAIL", "integrations", "AI_PROVIDER=mock is for tests only");
   env.YOUTUBE_API_KEY ? add("PASS", "integrations", "YouTube Data API key set") : add("WARN", "integrations", "YOUTUBE_API_KEY missing: Trend Radar, keyword competition and competitor lookups disabled");

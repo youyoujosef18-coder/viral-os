@@ -35,14 +35,18 @@ const schema = z.object({
   STORAGE_LOCAL_DIR: z.string().default("./.storage"),
   SUPABASE_STORAGE_BUCKET: z.string().default("media"),
 
-  AI_PROVIDER: z.enum(["anthropic", "openai", "mock", "none"]).default("none"),
+  AI_PROVIDER: z.enum(["anthropic", "openai", "gateway", "mock", "none"]).default("none"),
   ANTHROPIC_API_KEY: optional,
   ANTHROPIC_MODEL: z.string().default("claude-sonnet-5-5"),
   OPENAI_API_KEY: optional,
   OPENAI_BASE_URL: optional,
   OPENAI_MODEL: z.string().default("gpt-5-mini"),
+  /** Vercel AI Gateway: on Vercel it signs in with the deployment's OIDC token; elsewhere set AI_GATEWAY_API_KEY. */
+  AI_GATEWAY_API_KEY: optional,
+  AI_GATEWAY_MODEL: z.string().default("anthropic/claude-sonnet-5"),
+  AI_GATEWAY_IMAGE_MODEL: z.string().default("openai/gpt-image-2"),
 
-  IMAGE_PROVIDER: z.enum(["openai", "none"]).default("none"),
+  IMAGE_PROVIDER: z.enum(["openai", "gateway", "none"]).default("none"),
   OPENAI_IMAGE_MODEL: z.string().default("gpt-image-1"),
 
   GOOGLE_CLIENT_ID: optional,
@@ -100,6 +104,11 @@ export type IntegrationKey =
   | "supabase_storage"
   | "token_encryption";
 
+/** AI Gateway works with an API key anywhere, or with the deployment's own OIDC token on Vercel. */
+export function gatewayReachable(e: Env) {
+  return !!e.AI_GATEWAY_API_KEY || !!process.env.VERCEL;
+}
+
 /** Report which integrations are configured. Never exposes secret values. */
 export function integrationStatus(): Record<IntegrationKey, boolean> {
   const e = env();
@@ -107,8 +116,9 @@ export function integrationStatus(): Record<IntegrationKey, boolean> {
     ai:
       (e.AI_PROVIDER === "anthropic" && !!e.ANTHROPIC_API_KEY) ||
       (e.AI_PROVIDER === "openai" && !!e.OPENAI_API_KEY) ||
+      (e.AI_PROVIDER === "gateway" && gatewayReachable(e)) ||
       (e.AI_PROVIDER === "mock" && e.NODE_ENV === "test"),
-    image: e.IMAGE_PROVIDER === "openai" && !!e.OPENAI_API_KEY,
+    image: (e.IMAGE_PROVIDER === "openai" && !!e.OPENAI_API_KEY) || (e.IMAGE_PROVIDER === "gateway" && gatewayReachable(e)),
     youtube_oauth: !!e.GOOGLE_CLIENT_ID && !!e.GOOGLE_CLIENT_SECRET,
     youtube_public: !!e.YOUTUBE_API_KEY,
     tiktok: !!e.TIKTOK_CLIENT_KEY && !!e.TIKTOK_CLIENT_SECRET,
