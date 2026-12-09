@@ -60,3 +60,13 @@ describe("resolveEnv picks Vercel AI Gateway", () => {
     expect(resolveEnv({ AI_GATEWAY_API_KEY: "k" }).AI_PROVIDER).toBe("gateway");
   });
 });
+
+describe("resolveEnv picks up Upstash Redis from the Vercel Marketplace", () => {
+  it("uses KV_URL when REDIS_URL isn't set", () => {
+    expect(resolveEnv({ KV_URL: "rediss://default:pw@eu1-x.upstash.io:6379" }).REDIS_URL).toBe("rediss://default:pw@eu1-x.upstash.io:6379");
+  });
+  it("an explicit REDIS_URL wins, and a non-Redis KV_URL is ignored", () => {
+    expect(resolveEnv({ KV_URL: "rediss://a", REDIS_URL: "redis://b" }).REDIS_URL).toBe("redis://b");
+    expect(resolveEnv({ KV_URL: "https://eu1-x.upstash.io" }).REDIS_URL).toBeUndefined();
+  });
+});

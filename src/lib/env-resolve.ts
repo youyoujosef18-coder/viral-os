@@ -7,6 +7,7 @@ import { hkdfSync } from "node:crypto";
  *
  *   DATABASE_URL          ← POSTGRES_URL (Supabase integration, transaction pooler)
  *   DATABASE_POOLER       ← "true" when the URL is a transaction pooler (port 6543)
+ *   REDIS_URL             ← KV_URL (Upstash Redis via the Vercel Marketplace; rediss:// TCP URL)
  *   APP_URL               ← https://VERCEL_PROJECT_PRODUCTION_URL
  *   SESSION_SECRET        ← derived from SUPABASE_JWT_SECRET (HKDF, own label)
  *   TOKEN_ENCRYPTION_KEY  ← derived from SUPABASE_JWT_SECRET (HKDF, own label)
@@ -26,6 +27,8 @@ export function resolveEnv<T extends EnvMap>(raw: T): T & EnvMap {
 
   if (!has("DATABASE_URL") && has("POSTGRES_URL")) e.DATABASE_URL = cleanPostgresUrl(e.POSTGRES_URL!);
   if (!has("DATABASE_POOLER") && has("DATABASE_URL") && isTransactionPooler(e.DATABASE_URL!)) e.DATABASE_POOLER = "true";
+
+  if (!has("REDIS_URL") && has("KV_URL") && /^rediss?:\/\//.test(e.KV_URL!)) e.REDIS_URL = e.KV_URL;
 
   if (!has("APP_URL") && has("VERCEL_PROJECT_PRODUCTION_URL")) e.APP_URL = `https://${e.VERCEL_PROJECT_PRODUCTION_URL}`;
 
