@@ -12,12 +12,11 @@ import { ApiError, notFound } from "../api/errors";
 import { assertOwned } from "./ownership";
 
 const run = promisify(execFile);
-const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
-const FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
+import { ffmpegPath, ffprobePath } from "../media-tools";
 
 export async function ffmpegAvailable() {
   try {
-    await run(FFPROBE, ["-version"], { timeout: 5000 });
+    await run(ffprobePath(), ["-version"], { timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -55,13 +54,13 @@ export async function technicalAnalysis(source: Buffer | { storageKey: string },
   try {
     if (Buffer.isBuffer(source)) await writeFile(file, source);
     else await storage().downloadToFile(source.storageKey, file);
-    const { stdout } = await run(FFPROBE, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 });
+    const { stdout } = await run(ffprobePath(), ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 });
     const probe = JSON.parse(stdout) as { format?: { duration?: string; bit_rate?: string }; streams?: { codec_type: string; width?: number; height?: number; r_frame_rate?: string; codec_name?: string }[] };
     const video = probe.streams?.find((s) => s.codec_type === "video");
     const audio = probe.streams?.find((s) => s.codec_type === "audio");
     const duration = Number(probe.format?.duration ?? 0);
     const [num, den] = (video?.r_frame_rate ?? "0/1").split("/").map(Number);
-    const { stderr } = await run(FFMPEG, ["-hide_banner", "-i", file, "-vf", "select='gt(scene,0.35)',showinfo", "-an", "-f", "null", "-"], { timeout: 180_000, maxBuffer: 50 * 1024 * 1024 }).catch((e) => ({ stderr: String((e as { stderr?: string }).stderr ?? "") }));
+    const { stderr } = await run(ffmpegPath(), ["-hide_banner", "-i", file, "-vf", "select='gt(scene,0.35)',showinfo", "-an", "-f", "null", "-"], { timeout: 180_000, maxBuffer: 50 * 1024 * 1024 }).catch((e) => ({ stderr: String((e as { stderr?: string }).stderr ?? "") }));
     const cuts = parseSceneTimes(stderr);
     const width = video?.width ?? 0, height = video?.height ?? 0;
     return {

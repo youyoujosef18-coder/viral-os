@@ -3,8 +3,7 @@ import { promisify } from "node:util";
 import { parseSceneTimes } from "../services/analyzer";
 
 const run = promisify(execFile);
-const FFMPEG = () => process.env.FFMPEG_PATH || "ffmpeg";
-const FFPROBE = () => process.env.FFPROBE_PATH || "ffprobe";
+import { ffmpegPath as FFMPEG, ffprobePath as FFPROBE } from "../media-tools";
 
 /** Loudness window size in seconds. */
 export const WINDOW = 0.5;

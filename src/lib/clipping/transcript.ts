@@ -8,7 +8,7 @@ import { env } from "../env";
 import { NotConfiguredError, badRequest } from "../api/errors";
 
 const run = promisify(execFile);
-const FFMPEG = () => process.env.FFMPEG_PATH || "ffmpeg";
+import { ffmpegPath as FFMPEG } from "../media-tools";
 
 export type Segment = { start: number; end: number; text: string };
 

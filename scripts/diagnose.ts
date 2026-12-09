@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import postgres from "postgres";
 import IORedis from "ioredis";
 import { resolveEnv } from "../src/lib/env-resolve";
+import { ffprobePath } from "../src/lib/media-tools";
 
 const run = promisify(execFile);
 type Level = "PASS" | "WARN" | "FAIL";
@@ -125,7 +126,7 @@ async function checkStorage() {
 
 async function checkTools() {
   try {
-    await run(env.FFPROBE_PATH || "ffprobe", ["-version"], { timeout: 5000 });
+    await run(ffprobePath(), ["-version"], { timeout: 5000 });
     add("PASS", "tools", "ffprobe available (measured video analysis enabled)");
   } catch {
     add("WARN", "tools", "ffprobe not found: Video Analyzer skips measured pacing on this host");

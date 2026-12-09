@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import type { Segment } from "./transcript";
 
 const run = promisify(execFile);
-const FFMPEG = () => process.env.FFMPEG_PATH || "ffmpeg";
+import { ffmpegPath as FFMPEG } from "../media-tools";
 
 export type Aspect = "9:16" | "1:1" | "16:9";
 export type Reframe = "auto" | "crop" | "blur" | "fit";
