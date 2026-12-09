@@ -197,6 +197,9 @@ function KeysTab() {
   return (
     <form
       className="space-y-4"
+      autoComplete="off"
+      data-1p-ignore=""
+      data-lpignore="true"
       onSubmit={(e) => {
         e.preventDefault();
         if (changed) save.mutate(draft);
@@ -228,8 +231,18 @@ function KeysTab() {
                     ) : (
                       <Input
                         id={id}
-                        type={f.secret ? "password" : "text"}
+                        // Never type="password": browsers' password managers then autofill saved passwords
+                        // (and the email before them) into these fields. Secrets are masked with CSS instead.
+                        type="text"
+                        name={`viral-os-setting-${f.key.toLowerCase()}`}
                         autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        data-1p-ignore=""
+                        data-lpignore="true"
+                        data-bwignore=""
+                        data-form-type="other"
+                        style={f.secret ? ({ WebkitTextSecurity: "disc" } as React.CSSProperties) : undefined}
                         spellCheck={false}
                         placeholder={f.set ? (f.secret ? "•••••••• (paste to replace)" : f.value ?? "") : "Not set"}
                         value={pending ? draft[f.key] ?? "" : ""}
