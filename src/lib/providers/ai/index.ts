@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../../env";
 import { NotConfiguredError, ApiError } from "../../api/errors";
 import { recordUsage } from "../../usage";
+import { logger } from "../../logger";
 import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
 
 export type GenerateParams = { system: string; prompt: string; temperature?: number; maxTokens?: number };
@@ -93,13 +94,77 @@ export function setAIProviderForTests(p: AIProvider | null) {
 export const AI_SETUP =
   "On Vercel this uses Vercel AI Gateway automatically. Elsewhere set AI_GATEWAY_API_KEY, or AI_PROVIDER=anthropic with ANTHROPIC_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY), then restart.";
 
-export function getAIProvider(): AIProvider {
+const PROVIDER_ORDER = ["anthropic", "openai", "gateway"] as const;
+
+/**
+ * Every configured provider, the chosen one (AI_PROVIDER) first. Tasks fall back to the next one when a
+ * provider fails (bad or revoked key, no credit, unknown model, outage), so one broken key doesn't block
+ * every AI feature. AI_PROVIDER=none turns AI off entirely.
+ */
+export function getAIProviders(): AIProvider[] {
   const e = env();
-  if (testProvider && e.NODE_ENV === "test") return testProvider;
-  if (e.AI_PROVIDER === "anthropic" && e.ANTHROPIC_API_KEY) return new AnthropicProvider(e.ANTHROPIC_API_KEY, e.ANTHROPIC_MODEL);
-  if (e.AI_PROVIDER === "openai" && e.OPENAI_API_KEY) return new OpenAIProvider(e.OPENAI_API_KEY, e.OPENAI_MODEL, e.OPENAI_BASE_URL);
-  if (e.AI_PROVIDER === "gateway" && (e.AI_GATEWAY_API_KEY || process.env.VERCEL)) return new GatewayProvider(e.AI_GATEWAY_MODEL);
-  throw new NotConfiguredError("AI provider", AI_SETUP);
+  if (testProvider && e.NODE_ENV === "test") return [testProvider];
+  if (e.AI_PROVIDER === "none" || e.AI_PROVIDER === "mock") return [];
+  const make: Record<(typeof PROVIDER_ORDER)[number], () => AIProvider | null> = {
+    anthropic: () => (e.ANTHROPIC_API_KEY ? new AnthropicProvider(e.ANTHROPIC_API_KEY, e.ANTHROPIC_MODEL) : null),
+    openai: () => (e.OPENAI_API_KEY ? new OpenAIProvider(e.OPENAI_API_KEY, e.OPENAI_MODEL, e.OPENAI_BASE_URL) : null),
+    gateway: () => (e.AI_GATEWAY_API_KEY || process.env.VERCEL ? new GatewayProvider(e.AI_GATEWAY_MODEL) : null),
+  };
+  const order = [e.AI_PROVIDER, ...PROVIDER_ORDER.filter((p) => p !== e.AI_PROVIDER)] as (typeof PROVIDER_ORDER)[number][];
+  if (!PROVIDER_ORDER.includes(order[0])) order.shift();
+  return order.map((p) => make[p]()).filter((p): p is AIProvider => p !== null);
+}
+
+export function getAIProvider(): AIProvider {
+  const first = getAIProviders()[0];
+  if (!first) throw new NotConfiguredError("AI provider", AI_SETUP);
+  return first;
+}
+
+function describeProviderError(err: unknown) {
+  const status = (err as { status?: number }).status;
+  return `${status ? `${status} ` : ""}${(err as Error).message}`.slice(0, 300);
+}
+
+/** Runs one model call, moving to the next configured provider if a provider fails. */
+async function callWithFallback(providers: AIProvider[], p: GenerateParams): Promise<{ text: string; ai: AIProvider }> {
+  if (!providers.length) throw new NotConfiguredError("AI provider", AI_SETUP);
+  const failures: string[] = [];
+  let lastStatus: number | undefined;
+  for (const ai of providers) {
+    try {
+      const text = await ai.generateText(p);
+      await meterCall(ai);
+      if (failures.length) logger.warn("AI provider fallback used", { used: ai.name, failed: failures });
+      return { text, ai };
+    } catch (err) {
+      if (err instanceof NotConfiguredError) continue;
+      lastStatus = (err as { status?: number }).status;
+      failures.push(`${ai.name} (${ai.model}): ${describeProviderError(err)}`);
+      logger.error("AI provider call failed", { provider: ai.name, model: ai.model, error: describeProviderError(err) });
+    }
+  }
+  const rateLimited = failures.length === 1 && lastStatus === 429;
+  throw new ApiError(rateLimited ? 429 : 502, `AI provider error: ${failures.join(" | ")}`, "ai_provider_error");
+}
+
+/** Owner console check: a tiny request to every configured provider, reporting the exact result. */
+export async function testAIProviders() {
+  const providers = getAIProviders();
+  return Promise.all(
+    providers.map(async (ai, i) => {
+      const started = Date.now();
+      try {
+        const text = await Promise.race([
+          ai.generateText({ system: "You are a connectivity check.", prompt: "Reply with the single word OK.", maxTokens: 64 }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("No answer within 30 seconds")), 30_000)),
+        ]);
+        return { provider: ai.name, model: ai.model, primary: i === 0, ok: true, ms: Date.now() - started, reply: text.trim().slice(0, 40), error: null };
+      } catch (err) {
+        return { provider: ai.name, model: ai.model, primary: i === 0, ok: false, ms: Date.now() - started, reply: null, error: describeProviderError(err) };
+      }
+    }),
+  );
 }
 
 export function isAIConfigured() {
@@ -136,19 +201,16 @@ export async function generateStructured<S extends z.ZodType>(
   schema: S,
   p: GenerateParams & { shapeHint: string },
 ): Promise<{ data: z.infer<S>; provider: string; model: string }> {
-  const ai = getAIProvider();
+  let providers = getAIProviders();
   const system = `${p.system}\n${HONESTY_RULES}\nJSON shape:\n${p.shapeHint}`;
   let lastError = "";
+  let ai: AIProvider | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const prompt = attempt === 0 ? p.prompt : `${p.prompt}\n\nYour previous answer was invalid: ${lastError}\nReturn corrected JSON only.`;
-    let text: string;
-    try {
-      text = await ai.generateText({ ...p, system, prompt });
-      await meterCall(ai);
-    } catch (err) {
-      const status = (err as { status?: number }).status;
-      throw new ApiError(status === 429 ? 429 : 502, `AI provider error: ${(err as Error).message}`, "ai_provider_error");
-    }
+    const res = await callWithFallback(providers, { ...p, system, prompt });
+    const text = res.text;
+    ai = res.ai;
+    providers = [ai, ...providers.filter((x) => x !== ai)]; // the retry goes to the provider that answered
     try {
       const parsed = schema.safeParse(extractJson(text));
       if (parsed.success) return { data: parsed.data, provider: ai.name, model: ai.model };
@@ -161,13 +223,6 @@ export async function generateStructured<S extends z.ZodType>(
 }
 
 export async function generatePlain(p: GenerateParams) {
-  const ai = getAIProvider();
-  try {
-    const text = await ai.generateText(p);
-    await meterCall(ai);
-    return { text, provider: ai.name, model: ai.model };
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    throw new ApiError(502, `AI provider error: ${(err as Error).message}`, "ai_provider_error");
-  }
+  const { text, ai } = await callWithFallback(getAIProviders(), p);
+  return { text, provider: ai.name, model: ai.model };
 }

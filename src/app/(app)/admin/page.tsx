@@ -149,6 +149,34 @@ type ConfigField = {
   hint: string | null;
 };
 
+type ProviderTest = { provider: string; model: string; primary: boolean; ok: boolean; ms: number; reply: string | null; error: string | null };
+
+function AiTest() {
+  const test = useAction(() => api.post<{ results: ProviderTest[] }>("/api/v1/admin/config/test", {}));
+  const results = test.data?.results;
+  return (
+    <div className="border-t border-line-soft p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[13px] text-muted">Sends a one-word request to each AI provider that has a key. Tasks use the first one and fall back to the next if it fails.</p>
+        <Button type="button" size="sm" onClick={() => test.mutate(undefined)} loading={test.isPending}>Test AI providers</Button>
+      </div>
+      {results && (
+        <ul className="mt-3 space-y-2" aria-live="polite">
+          {results.length === 0 && <li className="text-[13px] text-muted">No AI provider is configured.</li>}
+          {results.map((r) => (
+            <li key={r.provider} className="flex flex-wrap items-start gap-2 text-[13px]">
+              <Badge tone={r.ok ? "success" : "danger"}>{r.ok ? "Works" : "Failed"}</Badge>
+              <span className="font-medium">{r.provider}</span>
+              <span className="text-muted">{r.model}{r.primary ? " · used first" : ""} · {(r.ms / 1000).toFixed(1)} s</span>
+              {r.error && <span className="w-full break-words text-danger">{r.error}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const SOURCE_COPY = { app: "Saved here", server: "From the server", automatic: "Automatic", default: "Default" } as const;
 
 function KeysTab() {
@@ -220,6 +248,7 @@ function KeysTab() {
               );
             })}
           </div>
+          {g === "AI" && <AiTest />}
         </Panel>
       ))}
     </form>
