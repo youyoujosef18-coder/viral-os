@@ -1,5 +1,7 @@
 "use client";
 
+import { generateOnDevice, onDeviceHeaders, type OnDevicePrompt } from "./on-device-ai";
+
 export class ClientApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: unknown) {
     super(message);
@@ -9,26 +11,49 @@ export class ClientApiError extends Error {
   }
 }
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function send(method: string, url: string, body: unknown) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
-  const res = await fetch(url, {
+  const headers: Record<string, string> = { ...(typeof window !== "undefined" ? onDeviceHeaders() : {}) };
+  if (body && !isForm) headers["Content-Type"] = "application/json";
+  return fetch(url, {
     method,
-    headers: body && !isForm ? { "Content-Type": "application/json" } : undefined,
+    headers,
     body: body ? (isForm ? (body as FormData) : JSON.stringify(body)) : undefined,
     credentials: "same-origin",
   });
-  if (res.status === 401 && typeof window !== "undefined" && !url.startsWith("/api/auth")) {
-    // Full reload on purpose: clears all client caches after the session ends.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
-  }
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
+}
+
+/** How many prompts one request may hand to the on-device model (each AI step in a task is one). */
+const MAX_ON_DEVICE_ROUNDS = 8;
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  for (let round = 0; ; round++) {
+    const res = await send(method, url, body);
+    if (res.status === 401 && typeof window !== "undefined" && !url.startsWith("/api/auth")) {
+      // Full reload on purpose: clears all client caches after the session ends.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    }
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (res.ok) return data as T;
     const e = data?.error ?? {};
+
+    // No paid AI provider could answer: write the answer with the on-device model, store it, repeat the request.
+    if (res.status === 428 && e.code === "browser_ai_required" && round < MAX_ON_DEVICE_ROUNDS) {
+      const d = e.details as { key: string } & OnDevicePrompt;
+      let answer: { text: string; model: string };
+      try {
+        answer = await generateOnDevice(d);
+      } catch (err) {
+        throw new ClientApiError(503, `On-device AI couldn't run: ${(err as Error).message}`, "on_device_failed");
+      }
+      const saved = await send("POST", "/api/v1/ai/browser-answer", { key: d.key, text: answer.text, model: answer.model });
+      if (!saved.ok) throw new ClientApiError(saved.status, "Couldn't hand the on-device answer to the server.", "on_device_failed");
+      continue;
+    }
     throw new ClientApiError(res.status, e.message ?? `Request failed (${res.status})`, e.code, e.details);
   }
-  return data as T;
 }
 
 export const api = {

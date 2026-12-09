@@ -13,11 +13,14 @@ import { useAction, useApiQuery, useConnections, useMe } from "@/lib/client/hook
 import { Badge, Button, ConfirmDialog, Field, Input, PageHeader, Panel, PanelHeader, Select, SkeletonRows, TabPanel, Tabs } from "@/components/ui/primitives";
 import { PlatformMark, StatusBadge } from "@/components/ui/domain";
 import { fmtDate, fmtRelative, PLATFORM_LABEL } from "@/lib/client/utils";
+import { OnDeviceAIPanel } from "@/components/shell/on-device-ai";
 
 type Integrations = {
   status: Record<string, boolean>;
   aiProvider: string | null;
   aiModel: string | null;
+  aiProviders?: string[];
+  onDeviceAI?: boolean;
   ffmpeg: boolean;
   platforms: { platform: string; name: string; configured: boolean; redirectUri: string; setup: string }[];
   setup: Record<string, string>;
@@ -123,7 +126,7 @@ function IntegrationsTab() {
   if (integ.isLoading || !integ.data) return <Panel><SkeletonRows /></Panel>;
   const s = integ.data.status;
   const items: [string, boolean, string, string][] = [
-    ["AI provider", s.ai, integ.data.aiProvider ? `${integ.data.aiProvider} (${integ.data.aiModel})` : "Research, scripts, concepts, analyzer and agents", integ.data.setup.ai],
+    ["AI provider", s.ai, integ.data.aiProvider === "on-device" ? "On-device AI in this browser (free)" : integ.data.aiProvider ? `${integ.data.aiProvider} (${integ.data.aiModel})` : "Research, scripts, concepts, analyzer and agents", integ.data.setup.ai],
     ["YouTube Data API key", s.youtube_public, "Trend Radar, keyword competition, competitor lookups", integ.data.setup.youtubePublic],
     ["Background queue (Redis)", s.queue, "Durable publishing, retries and scheduled automations", integ.data.setup.queue],
     ["Image generation", s.image, "Thumbnail images from concepts", integ.data.setup.image],
@@ -139,6 +142,7 @@ function IntegrationsTab() {
           <Link href="/admin?tab=keys" className="text-[13px] font-medium text-violet hover:underline">Open Keys &amp; integrations</Link>
         </Panel>
       )}
+      <OnDeviceAIPanel serverAI={(integ.data.aiProviders?.length ?? 0) > 0} />
       <Panel>
         <ul className="divide-y divide-line-soft">
           {items.map(([name, ok, what, how]) => (

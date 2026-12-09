@@ -90,6 +90,23 @@ export const appSettings = pgTable("app_settings", {
   updatedAt: updatedAt(),
 });
 
+/**
+ * Answers produced by the on-device (in-browser) AI model, waiting to be picked up when the browser
+ * repeats the request that asked for them. Keyed by a hash of the prompt; kept for an hour.
+ */
+export const aiBrowserAnswers = pgTable(
+  "ai_browser_answers",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    text: text("text").notNull(),
+    model: text("model"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("ai_browser_answers_user_key").on(t.userId, t.key)],
+);
+
 export const invites = pgTable(
   "invites",
   {

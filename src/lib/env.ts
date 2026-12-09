@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { resolveEnv } from "./env-resolve";
 import { getConfigOverrides } from "./config-overrides";
+import { browserAIContext } from "./ai-context";
 
 /**
  * Central, validated environment configuration.
@@ -136,7 +137,8 @@ export function integrationStatus(): Record<IntegrationKey, boolean> {
       (e.AI_PROVIDER === "anthropic" && !!e.ANTHROPIC_API_KEY) ||
       (e.AI_PROVIDER === "openai" && !!e.OPENAI_API_KEY) ||
       (e.AI_PROVIDER === "gateway" && gatewayReachable(e)) ||
-      (e.AI_PROVIDER === "mock" && e.NODE_ENV === "test"),
+      (e.AI_PROVIDER === "mock" && e.NODE_ENV === "test") ||
+      !!browserAIContext()?.capable,
     image: (e.IMAGE_PROVIDER === "openai" && !!e.OPENAI_API_KEY) || (e.IMAGE_PROVIDER === "gateway" && gatewayReachable(e)),
     youtube_oauth: !!e.GOOGLE_CLIENT_ID && !!e.GOOGLE_CLIENT_SECRET,
     youtube_public: !!e.YOUTUBE_API_KEY,

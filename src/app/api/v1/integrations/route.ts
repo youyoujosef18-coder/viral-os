@@ -1,18 +1,22 @@
 import { route } from "@/lib/api/handler";
-import { integrationStatus, env } from "@/lib/env";
+import { integrationStatus } from "@/lib/env";
 import { PLATFORMS, getAdapter } from "@/lib/providers/platforms";
 import { redirectUriFor } from "@/lib/services/oauth";
-import { AI_SETUP } from "@/lib/providers/ai";
+import { AI_SETUP, getAIProviders } from "@/lib/providers/ai";
+import { browserAIContext } from "@/lib/ai-context";
 import { ffmpegAvailable } from "@/lib/services/analyzer";
 
 /** Which integrations are configured + exact setup steps. Never returns secret values. */
 export const GET = route(async () => {
   const s = integrationStatus();
-  const e = env();
+  const providers = getAIProviders();
+  const onDevice = browserAIContext();
   return {
     status: s,
-    aiProvider: s.ai ? e.AI_PROVIDER : null,
-    aiModel: s.ai ? (e.AI_PROVIDER === "anthropic" ? e.ANTHROPIC_MODEL : e.AI_PROVIDER === "gateway" ? e.AI_GATEWAY_MODEL : e.OPENAI_MODEL) : null,
+    aiProvider: providers[0]?.name ?? (onDevice?.capable ? "on-device" : null),
+    aiModel: providers[0]?.model ?? (onDevice?.capable ? onDevice.model : null),
+    aiProviders: providers.map((p) => p.name),
+    onDeviceAI: !!onDevice?.capable,
     ffmpeg: await ffmpegAvailable(),
     platforms: PLATFORMS.map((p) => {
       const a = getAdapter(p);

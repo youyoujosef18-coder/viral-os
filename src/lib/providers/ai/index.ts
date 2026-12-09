@@ -6,6 +6,8 @@ import { NotConfiguredError, ApiError } from "../../api/errors";
 import { recordUsage } from "../../usage";
 import { logger } from "../../logger";
 import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
+import { browserAIContext } from "../../ai-context";
+import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
 
 export type GenerateParams = { system: string; prompt: string; temperature?: number; maxTokens?: number };
 
@@ -92,7 +94,7 @@ export function setAIProviderForTests(p: AIProvider | null) {
 }
 
 export const AI_SETUP =
-  "On Vercel this uses Vercel AI Gateway automatically. Elsewhere set AI_GATEWAY_API_KEY, or AI_PROVIDER=anthropic with ANTHROPIC_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY), then restart.";
+  "Turn on On-device AI in Settings → Integrations (free, runs in Chrome or Edge on a computer), or add a working key for Vercel AI Gateway, Anthropic or OpenAI.";
 
 const PROVIDER_ORDER = ["anthropic", "openai", "gateway"] as const;
 
@@ -126,9 +128,12 @@ function describeProviderError(err: unknown) {
   return `${status ? `${status} ` : ""}${(err as Error).message}`.slice(0, 300);
 }
 
-/** Runs one model call, moving to the next configured provider if a provider fails. */
-async function callWithFallback(providers: AIProvider[], p: GenerateParams): Promise<{ text: string; ai: AIProvider }> {
-  if (!providers.length) throw new NotConfiguredError("AI provider", AI_SETUP);
+/**
+ * Runs one model call, moving to the next configured provider if a provider fails. When none can answer
+ * and the caller's browser runs the on-device model, the prompt is handed to the browser (428) and the
+ * answer it stores is used when the browser repeats the request.
+ */
+async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts: { json: boolean }): Promise<{ text: string; ai: AIProvider }> {
   const failures: string[] = [];
   let lastStatus: number | undefined;
   for (const ai of providers) {
@@ -144,6 +149,20 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams): Pro
       logger.error("AI provider call failed", { provider: ai.name, model: ai.model, error: describeProviderError(err) });
     }
   }
+
+  const browser = browserAIContext();
+  if (browser?.capable) {
+    const key = promptKey(p.system, p.prompt);
+    const answer = await findBrowserAnswer(browser.userId, key);
+    if (answer) {
+      const ai = browserProvider(answer.model, answer.text);
+      await meterCall(ai);
+      return { text: answer.text, ai };
+    }
+    throw new BrowserAIRequiredError({ key, system: p.system, prompt: p.prompt, maxTokens: Math.min(p.maxTokens ?? 2048, BROWSER_MAX_TOKENS), json: opts.json });
+  }
+
+  if (!failures.length) throw new NotConfiguredError("AI provider", AI_SETUP);
   const rateLimited = failures.length === 1 && lastStatus === 429;
   throw new ApiError(rateLimited ? 429 : 502, `AI provider error: ${failures.join(" | ")}`, "ai_provider_error");
 }
@@ -167,13 +186,15 @@ export async function testAIProviders() {
   );
 }
 
+/** True when a server-side provider is set up, or the caller's browser can run the on-device model. */
 export function isAIConfigured() {
-  try {
-    getAIProvider();
-    return true;
-  } catch {
-    return false;
-  }
+  return getAIProviders().length > 0 || !!browserAIContext()?.capable;
+}
+
+/** The on-device model's output, presented like any other provider. */
+const BROWSER_MAX_TOKENS = 3000;
+function browserProvider(model: string | null, text: string): AIProvider {
+  return { name: "on-device", model: model ?? "browser model", lastUsage: null, generateText: async () => text };
 }
 
 /** Extract the first JSON object/array from model output (tolerates code fences). */
@@ -207,10 +228,12 @@ export async function generateStructured<S extends z.ZodType>(
   let ai: AIProvider | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const prompt = attempt === 0 ? p.prompt : `${p.prompt}\n\nYour previous answer was invalid: ${lastError}\nReturn corrected JSON only.`;
-    const res = await callWithFallback(providers, { ...p, system, prompt });
+    const res = await callWithFallback(providers, { ...p, system, prompt }, { json: true });
     const text = res.text;
     ai = res.ai;
-    providers = [ai, ...providers.filter((x) => x !== ai)]; // the retry goes to the provider that answered
+    // The retry goes to the provider that answered. An on-device answer is a stored result, not a provider
+    // that can be asked again, so that retry is handed back to the browser.
+    if (ai.name !== "on-device") providers = [ai, ...providers.filter((x) => x !== ai)];
     try {
       const parsed = schema.safeParse(extractJson(text));
       if (parsed.success) return { data: parsed.data, provider: ai.name, model: ai.model };
@@ -223,6 +246,6 @@ export async function generateStructured<S extends z.ZodType>(
 }
 
 export async function generatePlain(p: GenerateParams) {
-  const { text, ai } = await callWithFallback(getAIProviders(), p);
+  const { text, ai } = await callWithFallback(getAIProviders(), p, { json: false });
   return { text, provider: ai.name, model: ai.model };
 }

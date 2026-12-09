@@ -17,6 +17,7 @@ import { useConnections, useMe } from "@/lib/client/hooks";
 import { Button, Menu, Skeleton, Tooltip } from "@/components/ui/primitives";
 import { PlatformMark } from "@/components/ui/domain";
 import { UploadDialog } from "./upload-dialog";
+import { OnDeviceAIStatus } from "./on-device-ai";
 
 function Brand() {
   return (
@@ -266,6 +267,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[248px_1fr]">
+      <OnDeviceAIStatus />
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-violet focus:px-3 focus:py-2 focus:text-white">
         Skip to content
       </a>

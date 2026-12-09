@@ -7,6 +7,7 @@ import { env } from "../env";
 import { rateLimit } from "./rate-limit";
 import { logger } from "../logger";
 import { runAsUser } from "../usage";
+import { BROWSER_AI_HEADER, BROWSER_AI_MODEL_HEADER, runWithBrowserAI } from "../ai-context";
 import { loadConfigOverrides } from "../services/config";
 
 type Ctx<P> = { req: NextRequest; user: SessionUser; params: P };
@@ -85,7 +86,9 @@ export function route<P extends Record<string, string> = Record<string, string>>
         if ((k === "id" || k.endsWith("Id")) && !UUID_RE.test(String(v))) throw new ApiError(404, "Not found", "not_found");
       }
       // Everything metered during this request (AI calls, YouTube quota) is attributed to this user.
-      const result = await runAsUser(user.id, () => handler({ req, user, params }));
+      // The browser says whether it can run the on-device AI model; AI code reads this when no provider works.
+      const browserAI = { userId: user.id, capable: req.headers.get(BROWSER_AI_HEADER) === "1", model: req.headers.get(BROWSER_AI_MODEL_HEADER)?.slice(0, 120) || null };
+      const result = await runWithBrowserAI(browserAI, () => runAsUser(user.id, () => handler({ req, user, params })));
       if (result instanceof Response) return result;
       return NextResponse.json(result ?? { ok: true });
     } catch (err) {
