@@ -151,6 +151,7 @@ export function loadModel(): Promise<MLCEngineInterface> {
       // The 7B model leaves little graphics memory spare; a shorter context keeps its working memory smaller.
       { context_window_size: contextWindowFor(model) },
     );
+    await limitPrefillChunks(engine, model);
     emit({ phase: "ready", progress: 1, detail: "On-device AI is ready.", model });
     return engine;
   })().catch((err) => {
@@ -184,6 +185,28 @@ export async function removeDownloadedModel(model = readSettings().model) {
 const JSON_INSTRUCTION =
   "Reply with only valid JSON that matches the requested structure: no markdown, no code fences, no comments and no text before or after the JSON.";
 
+/**
+ * Integrated graphics (Intel, Qualcomm, ARM) share system memory and Windows resets the GPU when one
+ * piece of GPU work runs for more than ~2 seconds. web-llm reads the prompt in chunks of the model's
+ * compiled size (1,024 tokens), which on these chips takes long enough to trigger the reset ("Device
+ * was lost"). Smaller chunks fit inside the memory the model already reserved and keep each step short.
+ */
+async function limitPrefillChunks(engine: MLCEngineInterface, model: string) {
+  try {
+    const adapter = await (navigator as Navigator & { gpu: { requestAdapter(): Promise<{ info?: { vendor?: string; architecture?: string }; isFallbackAdapter?: boolean } | null> } }).gpu.requestAdapter();
+    const vendor = adapter?.info?.vendor?.toLowerCase() ?? "";
+    const integrated = !!adapter?.isFallbackAdapter || /intel|qualcomm|arm|imagination/.test(vendor) || /^gen-/.test(adapter?.info?.architecture ?? "");
+    if (!integrated) return;
+    const pipeline = (engine as unknown as { loadedModelIdToPipeline?: Map<string, { prefillChunkSize?: number }> }).loadedModelIdToPipeline?.get(model);
+    if (pipeline && typeof pipeline.prefillChunkSize === "number" && pipeline.prefillChunkSize > INTEGRATED_PREFILL_CHUNK) {
+      pipeline.prefillChunkSize = INTEGRATED_PREFILL_CHUNK;
+    }
+  } catch {
+    // Best effort: without it the model still runs on most hardware.
+  }
+}
+const INTEGRATED_PREFILL_CHUNK = 128;
+
 // One prompt at a time: the model runs on a single GPU context.
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -197,7 +220,7 @@ function smallerModel(model: string): string | null {
 
 /** WebGPU ran out of memory or lost the device; everything after that fails with "already been disposed". */
 export function isOutOfGpuMemory(err: unknown) {
-  return /device was lost|devicelost|out of memory|insufficient memory|already been disposed|allocation/i.test(describeError(err));
+  return /device was lost|devicelost|device lost|out of memory|insufficient memory|already been disposed|allocation|mapasync|unmapped|aborterror|gpu ?device/i.test(`${(err as { name?: string })?.name ?? ""} ${describeError(err)}`);
 }
 
 export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; model: string }> {
