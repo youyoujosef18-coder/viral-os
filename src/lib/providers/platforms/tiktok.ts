@@ -113,7 +113,7 @@ async function pollStatus(input: PublishInput, publishId: string): Promise<Publi
   }
   if (data.status === "PUBLISH_COMPLETE") {
     const postId = data.publicaly_available_post_id?.[0];
-    const handle = input.account.metadata.username as string | undefined;
+    const handle = (input.account.metadata.username as string | undefined) || ((input.uploadRef as { username?: string } | null)?.username ?? undefined);
     const url = postId && handle ? `https://www.tiktok.com/@${handle}/video/${postId}` : null;
     const warnings = postId ? [] : ["TikTok confirmed publication. A public post ID appears only after the post is public and passes moderation (private posts never get one)."];
     return { state: "published", providerPostId: String(postId ?? publishId), url, uploadRef: ref, warnings };
@@ -151,12 +151,21 @@ export const tiktokAdapter: PlatformAdapter = {
   },
 
   async fetchAccount(accessToken) {
-    const res = await http(`${API}/user/info/?fields=open_id,avatar_url,display_name,username`, { headers: { Authorization: `Bearer ${accessToken}` } });
-    const json = await readJson<TikTokEnvelope<{ user?: { open_id: string; avatar_url?: string; display_name?: string; username?: string } }>>(res);
+    // Only fields covered by user.info.basic: `username` needs user.info.profile, which this app doesn't request,
+    // and asking for it makes TikTok reject the whole call with scope_not_authorized.
+    const res = await http(`${API}/user/info/?fields=open_id,avatar_url,display_name`, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const json = await readJson<TikTokEnvelope<{ user?: { open_id: string; avatar_url?: string; display_name?: string } }>>(res);
     if (!res.ok || (json.error?.code && json.error.code !== "ok")) throw ttError(res.status, json, "user info");
     const u = json.data?.user;
     if (!u) throw new ProviderError("TikTok returned no user profile", { retryable: true });
-    return { externalAccountId: u.open_id, name: u.display_name ?? u.username ?? "TikTok account", handle: u.username, avatarUrl: u.avatar_url, metadata: { username: u.username } };
+    // The @username comes from creator info (video.publish scope). Best effort: connecting works without it.
+    let username: string | undefined;
+    try {
+      username = (await call<CreatorInfo>("/post/publish/creator_info/query/", accessToken, {}, "creator info")).creator_username || undefined;
+    } catch {
+      username = undefined;
+    }
+    return { externalAccountId: u.open_id, name: u.display_name || username || "TikTok account", handle: username ? `@${username}` : undefined, avatarUrl: u.avatar_url, metadata: username ? { username } : {} };
   },
 
   async revoke(accessToken) {
@@ -217,7 +226,8 @@ export const tiktokAdapter: PlatformAdapter = {
       "video init",
     );
     if (!init.upload_url) throw new ProviderError("TikTok did not return an upload URL", { retryable: true });
-    await input.saveUploadRef({ publishId: init.publish_id, uploaded: false });
+    const username = creator.creator_username || undefined;
+    await input.saveUploadRef({ publishId: init.publish_id, uploaded: false, username });
 
     for (const { start, end } of tiktokChunkRanges(input.media.sizeBytes, plan)) {
       const chunk = await input.media.readRange(start, end);
@@ -235,8 +245,8 @@ export const tiktokAdapter: PlatformAdapter = {
         throw new ProviderError(`TikTok chunk upload failed (HTTP ${res.status})`, { status: res.status, retryable: res.status >= 500 || res.status === 429 });
       }
     }
-    await input.saveUploadRef({ publishId: init.publish_id, uploaded: true });
-    return { state: "processing", uploadRef: { publishId: init.publish_id, uploaded: true }, message: "Uploaded to TikTok; waiting for TikTok to process.", pollAfterMs: 15_000 };
+    await input.saveUploadRef({ publishId: init.publish_id, uploaded: true, username });
+    return { state: "processing", uploadRef: { publishId: init.publish_id, uploaded: true, username }, message: "Uploaded to TikTok; waiting for TikTok to process.", pollAfterMs: 15_000 };
   },
 
   async checkStatus(input) {

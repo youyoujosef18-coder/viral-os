@@ -117,6 +117,29 @@ describe("YouTube adapter (resumable upload protocol)", () => {
 });
 
 describe("TikTok adapter (Content Posting API)", () => {
+  it("connects with only user.info.basic fields and reads the @username from creator info", async () => {
+    const calls = mockFetch((c) => {
+      if (c.url.includes("/user/info/")) return json({ data: { user: { open_id: "oid-1", display_name: "Joe", avatar_url: "https://a.test/x.jpg" } }, error: { code: "ok" } });
+      if (c.url.includes("/creator_info/")) return json({ data: { creator_username: "jooe424", privacy_level_options: ["SELF_ONLY"] }, error: { code: "ok" } });
+      return json({}, 404);
+    });
+    const acct = await tiktokAdapter.fetchAccount("tok");
+    const fields = new URL(calls[0].url).searchParams.get("fields")!.split(",");
+    // Anything beyond user.info.basic (e.g. username → user.info.profile) makes TikTok reject the call.
+    expect(fields.sort()).toEqual(["avatar_url", "display_name", "open_id"]);
+    expect(acct).toMatchObject({ externalAccountId: "oid-1", name: "Joe", handle: "@jooe424", metadata: { username: "jooe424" } });
+  });
+
+  it("still connects when creator info isn't available", async () => {
+    mockFetch((c) => {
+      if (c.url.includes("/user/info/")) return json({ data: { user: { open_id: "oid-2", display_name: "Joe" } }, error: { code: "ok" } });
+      return json({ error: { code: "scope_not_authorized", message: "nope" } }, 401);
+    });
+    const acct = await tiktokAdapter.fetchAccount("tok");
+    expect(acct).toMatchObject({ externalAccountId: "oid-2", name: "Joe", metadata: {} });
+    expect(acct.handle).toBeUndefined();
+  });
+
   it("blocks non-private posts for unaudited apps as platform approval required", async () => {
     mockFetch(() => json({ data: { privacy_level_options: ["SELF_ONLY"] }, error: { code: "ok" } }));
     const err = await tiktokAdapter.publish(input({ privacy: "PUBLIC_TO_EVERYONE" })).catch((e) => e);
