@@ -8,6 +8,7 @@ import { closeRedis } from "../queue/redis";
 import { logger } from "../logger";
 import { resolveEnv } from "../env-resolve";
 import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../ai-catalog";
+import { clearAIHealth } from "../providers/ai/health";
 
 /**
  * Keys & integrations the owner can set from the app instead of the hosting dashboard.
@@ -155,5 +156,14 @@ export async function saveConfig(actorId: string, changes: Record<string, string
   const { audit } = await import("./admin");
   await audit(actorId, "config_changed", null, { keys: Object.keys(changes), cleared: Object.entries(changes).filter(([, v]) => !v?.trim()).map(([k]) => k) });
   await loadConfigOverrides(true);
+  // A new key or model for a provider deserves a fresh chance, even if the old one was failing.
+  const touched = Object.keys(changes).flatMap((k) => {
+    if (k.startsWith("ANTHROPIC_")) return ["anthropic"];
+    if (k.startsWith("OPENAI_") && !k.includes("IMAGE")) return ["openai"];
+    if (k.startsWith("AI_GATEWAY_") && !k.includes("IMAGE")) return ["gateway"];
+    const p = COMPAT_PROVIDERS.find((c) => c.keyVar === k || c.modelVar === k);
+    return p ? [p.id] : [];
+  });
+  await clearAIHealth([...new Set(touched)]);
   return getConfigView();
 }

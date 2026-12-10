@@ -7,6 +7,7 @@ import { recordUsage } from "../../usage";
 import { logger } from "../../logger";
 import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
 import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../../ai-catalog";
+import { brokenReason, isLastingFailure, loadAIHealth, recordAIHealth } from "./health";
 import { browserAIContext } from "../../ai-context";
 import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
 
@@ -150,6 +151,26 @@ export function getAIProvider(): AIProvider {
   return first;
 }
 
+/**
+ * Providers with a recent lasting failure (bad key, no credit…) are skipped while another provider may
+ * work; when every provider is marked broken they are all tried, so a fixed key is noticed again.
+ */
+async function orderByHealth(providers: AIProvider[]): Promise<AIProvider[]> {
+  const health = await loadAIHealth();
+  const working = providers.filter((p) => !brokenReason(health, p.name));
+  return working.length ? working : providers;
+}
+
+/** Configured providers without a recent lasting failure, and the broken ones with why. */
+export async function getWorkingAIProviders() {
+  const health = await loadAIHealth();
+  const all = getAIProviders();
+  return {
+    working: all.filter((p) => !brokenReason(health, p.name)),
+    broken: all.filter((p) => brokenReason(health, p.name)).map((p) => ({ name: p.name, model: p.model, reason: brokenReason(health, p.name)! })),
+  };
+}
+
 function describeProviderError(err: unknown) {
   const status = (err as { status?: number }).status;
   return `${status ? `${status} ` : ""}${(err as Error).message}`.slice(0, 300);
@@ -163,10 +184,11 @@ function describeProviderError(err: unknown) {
 async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts: { json: boolean }): Promise<{ text: string; ai: AIProvider }> {
   const failures: string[] = [];
   let lastStatus: number | undefined;
-  for (const ai of providers) {
+  for (const ai of await orderByHealth(providers)) {
     try {
       const text = await ai.generateText(p);
       await meterCall(ai);
+      await recordAIHealth(ai.name, true, { model: ai.model });
       if (failures.length) logger.warn("AI provider fallback used", { used: ai.name, failed: failures });
       return { text, ai };
     } catch (err) {
@@ -174,6 +196,7 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
       lastStatus = (err as { status?: number }).status;
       failures.push(`${ai.name} (${ai.model}): ${describeProviderError(err)}`);
       logger.error("AI provider call failed", { provider: ai.name, model: ai.model, error: describeProviderError(err) });
+      if (isLastingFailure(err)) await recordAIHealth(ai.name, false, { error: describeProviderError(err), model: ai.model });
     }
   }
 
@@ -205,8 +228,10 @@ export async function testAIProviders() {
           ai.generateText({ system: "You are a connectivity check.", prompt: "Reply with the single word OK.", maxTokens: 64 }),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("No answer within 30 seconds")), 30_000)),
         ]);
+        await recordAIHealth(ai.name, true, { model: ai.model });
         return { provider: ai.name, model: ai.model, primary: i === 0, ok: true, ms: Date.now() - started, reply: text.trim().slice(0, 40), error: null };
       } catch (err) {
+        if (isLastingFailure(err)) await recordAIHealth(ai.name, false, { error: describeProviderError(err), model: ai.model });
         return { provider: ai.name, model: ai.model, primary: i === 0, ok: false, ms: Date.now() - started, reply: null, error: describeProviderError(err) };
       }
     }),

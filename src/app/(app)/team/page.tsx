@@ -31,7 +31,7 @@ type Member = {
 type Template = { name: string; role: string; instructions: string; task: string; criteria: string; schedule: Member["schedule"]; minScore: number };
 type Result = { id: string; agentId: string; agentName: string; role: string; output: string | null; score: number | null; review: string | null; provider: string | null; createdAt: string };
 type Run = { id: string; output: string | null; status: string; error: string | null; score: number | null; review: string | null; approved: boolean; attempts: number; trigger: string; provider: string | null; createdAt: string };
-type TeamData = { members: Member[]; templates: Template[]; results: Result[]; ai: { server: string[]; onDevice: boolean } };
+type TeamData = { members: Member[]; templates: Template[]; results: Result[]; ai: { server: string[]; broken?: { name: string; model: string; reason: string }[]; onDevice: boolean } };
 
 const SCHEDULE_LABEL: Record<Member["schedule"], string> = { manual: "On demand", daily: "Every day", weekly: "Every week" };
 
@@ -130,6 +130,11 @@ function EnginePanel({ ai }: { ai: TeamData["ai"] }) {
               ? "Members run while this page is open. For scheduled work in the background, add a free Gemini, Groq or OpenRouter key."
               : "Turn on On-device AI in Settings → Integrations, or add a free Gemini, Groq or OpenRouter key."}
         </p>
+        {!!ai.broken?.length && (
+          <ul className="mt-2 space-y-0.5 text-xs text-warning">
+            {ai.broken.map((b) => <li key={b.name}>{b.name} is not working and is skipped: {b.reason}</li>)}
+          </ul>
+        )}
       </div>
       {isOwner && !server && <Link href="/admin?tab=keys&group=AI"><Button size="sm"><Plus /> Add a free AI key</Button></Link>}
     </Panel>

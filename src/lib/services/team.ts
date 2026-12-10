@@ -1,7 +1,7 @@
 import { and, desc, eq, lte } from "drizzle-orm";
 import { z } from "zod";
 import { schema, serviceDb, withUser } from "../db/client";
-import { generatePlain, generateStructured, getAIProviders } from "../providers/ai";
+import { generatePlain, generateStructured, getWorkingAIProviders } from "../providers/ai";
 import { ApiError, notFound } from "../api/errors";
 import { BrowserAIRequiredError } from "./browser-ai";
 import { getOverview } from "./analytics";
@@ -215,7 +215,8 @@ Rules: use only the workspace data provided; never invent metrics, quotes or sou
 
 /** Scheduled members whose time has come. Background runs need a server AI provider (no browser is open). */
 export async function runDueTeamTasks({ budgetMs }: { budgetMs: number }): Promise<number> {
-  if (!getAIProviders().length || budgetMs <= 0) return 0;
+  // Background runs need a server provider that is actually working (no browser is open to help).
+  if (budgetMs <= 0 || !(await getWorkingAIProviders()).working.length) return 0;
   const started = Date.now();
   const db = serviceDb();
   const due = await db

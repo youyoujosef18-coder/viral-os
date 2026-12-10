@@ -73,3 +73,53 @@ describe("OpenAI-compatible AI services", () => {
     expect(CONFIG_FIELDS.filter((f) => COMPAT_PROVIDERS.some((p) => p.keyVar === f.key)).every((f) => f.secret)).toBe(true);
   });
 });
+
+describe("AI provider health", () => {
+  afterEach(async () => {
+    const { enableAIHealthForTests } = await import("@/lib/providers/ai/health");
+    const { serviceDb, schema } = await import("@/lib/db/client");
+    const { eq } = await import("drizzle-orm");
+    await serviceDb().delete(schema.appSettings).where(eq(schema.appSettings.key, "ai_provider_health"));
+    enableAIHealthForTests(false);
+  });
+
+  it("skips a provider with a lasting failure until it's fixed, but not one that is only rate limited", async () => {
+    const { enableAIHealthForTests, clearAIHealth } = await import("@/lib/providers/ai/health");
+    const { getWorkingAIProviders } = await import("@/lib/providers/ai");
+    enableAIHealthForTests(true);
+    Object.assign(process.env, { AI_PROVIDER: "gemini", GEMINI_API_KEY: "bad", GROQ_API_KEY: "busy", OPENROUTER_API_KEY: "ok" });
+    resetEnvCache();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      calls.push(url);
+      if (url.includes("googleapis")) return json({ error: { message: "API key not valid. Please pass a valid API key." } }, 400);
+      if (url.includes("groq")) return json({ error: { message: "Rate limit reached" } }, 429);
+      return reply("hi");
+    });
+    await generatePlain({ system: "s", prompt: "p" });
+    const { working, broken } = await getWorkingAIProviders();
+    expect(broken.map((b) => b.name)).toEqual(["gemini"]);
+    expect(working.map((w) => w.name)).toEqual(["groq", "openrouter"]);
+
+    calls.length = 0;
+    await generatePlain({ system: "s", prompt: "p" });
+    expect(calls.some((u) => u.includes("googleapis"))).toBe(false); // broken key skipped
+    expect(calls.some((u) => u.includes("groq"))).toBe(true); // rate limit is temporary
+
+    await clearAIHealth(["gemini"]); // e.g. the owner saved a new key
+    expect((await getWorkingAIProviders()).broken).toEqual([]);
+  });
+
+  it("still tries every provider when all of them are marked broken", async () => {
+    const { enableAIHealthForTests, recordAIHealth } = await import("@/lib/providers/ai/health");
+    enableAIHealthForTests(true);
+    Object.assign(process.env, { GEMINI_API_KEY: "g", GROQ_API_KEY: "q" });
+    resetEnvCache();
+    await recordAIHealth("gemini", false, { error: "401 bad key" });
+    await recordAIHealth("groq", false, { error: "402 no credit" });
+    vi.stubGlobal("fetch", async () => reply("recovered"));
+    const res = await generatePlain({ system: "s", prompt: "p" });
+    expect(res.text).toBe("recovered");
+  });
+});

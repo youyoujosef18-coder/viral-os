@@ -2,7 +2,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { route } from "@/lib/api/handler";
 import { schema, withUser } from "@/lib/db/client";
 import { TEAM_TEMPLATES } from "@/lib/services/team";
-import { getAIProviders } from "@/lib/providers/ai";
+import { getWorkingAIProviders } from "@/lib/providers/ai";
 import { browserAIContext } from "@/lib/ai-context";
 
 /** The AI team: members with their stats, the templates to hire from, approved results, and which AI does the work. */
@@ -37,9 +37,10 @@ export const GET = route(async ({ user }) => {
       results,
     };
   });
+  const { working, broken } = await getWorkingAIProviders();
   return {
     ...data,
     templates: TEAM_TEMPLATES,
-    ai: { server: getAIProviders().map((p) => `${p.name}/${p.model}`), onDevice: !!browserAIContext()?.capable },
+    ai: { server: working.map((p) => `${p.name}/${p.model}`), broken, onDevice: !!browserAIContext()?.capable },
   };
 });
