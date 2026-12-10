@@ -10,7 +10,7 @@ import { logger } from "../logger";
 export const LOCAL_SESSION_COOKIE = "vos_session";
 const SESSION_TTL_DAYS = 30;
 
-export type SessionUser = { id: string; email: string };
+export type SessionUser = { id: string; email: string; role?: string };
 
 export class AuthError extends Error {
   constructor(message: string, public status = 401) {
@@ -52,16 +52,16 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     const supabase = await supabaseServer();
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return null;
-    const [p] = await serviceDb().select({ disabledAt: schema.profiles.disabledAt, lastSeenAt: schema.profiles.lastSeenAt }).from(schema.profiles).where(eq(schema.profiles.id, data.user.id));
+    const [p] = await serviceDb().select({ disabledAt: schema.profiles.disabledAt, lastSeenAt: schema.profiles.lastSeenAt, role: schema.profiles.role }).from(schema.profiles).where(eq(schema.profiles.id, data.user.id));
     if (p?.disabledAt) return null;
     if (p) await touchLastSeen(data.user.id, p.lastSeenAt);
-    return { id: data.user.id, email: data.user.email ?? "" };
+    return { id: data.user.id, email: data.user.email ?? "", role: p?.role };
   }
   const token = (await cookies()).get(LOCAL_SESSION_COOKIE)?.value;
   if (!token) return null;
   const db = serviceDb();
   const rows = await db
-    .select({ userId: schema.sessions.userId, email: schema.profiles.email, disabledAt: schema.profiles.disabledAt, lastSeenAt: schema.profiles.lastSeenAt })
+    .select({ userId: schema.sessions.userId, email: schema.profiles.email, disabledAt: schema.profiles.disabledAt, lastSeenAt: schema.profiles.lastSeenAt, role: schema.profiles.role })
     .from(schema.sessions)
     .innerJoin(schema.profiles, eq(schema.profiles.id, schema.sessions.userId))
     .where(and(eq(schema.sessions.tokenHash, sha256(token)), gt(schema.sessions.expiresAt, new Date())))
@@ -69,7 +69,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const row = rows[0];
   if (!row || row.disabledAt) return null;
   await touchLastSeen(row.userId, row.lastSeenAt);
-  return { id: row.userId, email: row.email };
+  return { id: row.userId, email: row.email, role: row.role };
 }
 
 const DISABLED_MESSAGE = "This account has been disabled. Contact the workspace owner.";

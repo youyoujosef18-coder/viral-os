@@ -76,7 +76,8 @@ export function route<P extends Record<string, string> = Record<string, string>>
       await loadConfigOverrides();
       if (!sameOrigin(req)) throw new ApiError(403, "Cross-origin request rejected", "forbidden");
       const user = await requireUser();
-      if (options.rateLimit) {
+      // The workspace owner has no per-user request limits.
+      if (options.rateLimit && user.role !== "owner") {
         const rl = await rateLimit(`${options.rateLimit.bucket}:${user.id}`, options.rateLimit.limit, options.rateLimit.windowSeconds);
         if (!rl.ok) throw new ApiError(429, "Too many requests. Please slow down and try again shortly.", "rate_limited");
       }

@@ -189,6 +189,13 @@ function KeysTab() {
   });
   const fields = data.data?.fields ?? [];
   const groups = [...new Set(fields.map((f) => f.group))];
+  // ?group=YouTube (from Settings → Connections "Set up …") jumps to and highlights that section.
+  const [focusGroup] = React.useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("group")));
+  const ready = !data.isLoading && !!data.data;
+  React.useEffect(() => {
+    if (!ready || !focusGroup) return;
+    document.getElementById(`keys-${focusGroup.toLowerCase().replace(/\s+/g, "-")}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [ready, focusGroup]);
   const changed = Object.keys(draft).length;
 
   if (data.isLoading) return <Panel className="pt-4"><SkeletonRows /></Panel>;
@@ -213,7 +220,7 @@ function KeysTab() {
         />
       </Panel>
       {groups.map((g) => (
-        <Panel key={g}>
+        <Panel key={g} id={`keys-${g.toLowerCase().replace(/\s+/g, "-")}`} className={focusGroup === g ? "scroll-mt-20 ring-1 ring-violet/60" : "scroll-mt-20"}>
           <PanelHeader title={g} />
           <div className="grid gap-4 border-t border-line-soft p-5 md:grid-cols-2">
             {fields.filter((f) => f.group === g).map((f) => {

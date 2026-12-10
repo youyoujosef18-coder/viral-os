@@ -7,7 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { CheckCircle2, CircleDashed, Copy, RefreshCw, Unplug, PlugZap, LogOut } from "lucide-react";
+import { CheckCircle2, CircleDashed, Copy, ExternalLink, RefreshCw, Unplug, PlugZap, LogOut } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useAction, useApiQuery, useConnections, useMe } from "@/lib/client/hooks";
 import { Badge, Button, ConfirmDialog, Field, Input, PageHeader, Panel, PanelHeader, Select, SkeletonRows, TabPanel, Tabs } from "@/components/ui/primitives";
@@ -71,9 +71,18 @@ function ProfileTab() {
   );
 }
 
+/** Where the owner gets each platform's app keys, and which Keys & integrations section they go in. */
+const PLATFORM_SETUP: Record<string, { group: string; console: string; consoleLabel: string }> = {
+  youtube: { group: "YouTube", console: "https://console.cloud.google.com/apis/credentials", consoleLabel: "Google Cloud credentials" },
+  tiktok: { group: "TikTok", console: "https://developers.tiktok.com/apps", consoleLabel: "TikTok developer apps" },
+  instagram: { group: "Instagram", console: "https://developers.facebook.com/apps", consoleLabel: "Meta developer apps" },
+};
+
 function ConnectionsTab() {
   const { data: connections, isLoading } = useConnections();
   const integ = useApiQuery<Integrations>(["integrations"], "/api/v1/integrations");
+  const me = useApiQuery<{ role?: string }>(["me", "settings-owner"], "/api/v1/me");
+  const isOwner = me.data?.role === "owner";
   const [disc, setDisc] = React.useState<string | null>(null);
   const sync = useAction((id: string) => api.post(`/api/v1/connections/${id}/sync`), { invalidate: [["connections"], ["overview"]], success: "Synced" });
   const disconnect = useAction((id: string) => api.del(`/api/v1/connections/${id}`), { invalidate: [["connections"]], success: "Disconnected", onSuccess: () => setDisc(null) });
@@ -105,9 +114,26 @@ function ConnectionsTab() {
               {p.configured ? (
                 <a href={`/api/oauth/${p.platform}/start`} className="mt-auto"><Button variant={mine.length ? "secondary" : "primary"} className="w-full"><PlugZap /> {mine.length ? "Connect another account" : `Connect ${p.name}`}</Button></a>
               ) : (
-                <div className="mt-auto rounded-md border border-warning/30 bg-warning/5 p-3 text-xs leading-relaxed text-muted">
+                <div className="mt-auto space-y-3">
+                  {isOwner ? (
+                    <>
+                      {/* Plain link on purpose: the owner console reads ?tab and ?group when it first loads. */}
+                      <a href={`/admin?tab=keys&group=${PLATFORM_SETUP[p.platform]?.group ?? ""}`} className="block">
+                        <Button variant="primary" className="w-full"><PlugZap /> Set up {p.name}</Button>
+                      </a>
+                      {PLATFORM_SETUP[p.platform] && (
+                        <a href={PLATFORM_SETUP[p.platform].console} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1 text-xs font-medium text-violet hover:underline">
+                          Get the keys: {PLATFORM_SETUP[p.platform].consoleLabel} <ExternalLink className="size-3" aria-hidden />
+                        </a>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[13px] text-muted">The workspace owner needs to set up {p.name} before accounts can be connected.</p>
+                  )}
+                <div className="rounded-md border border-warning/30 bg-warning/5 p-3 text-xs leading-relaxed text-muted">
                   <p className="mb-1 font-medium text-fg">Setup required by the workspace owner</p>{p.setup}
                   <p className="mt-2 flex items-center gap-1">Redirect URI: <code className="break-all text-fg">{p.redirectUri}</code><Button size="icon" variant="ghost" className="size-6" aria-label="Copy redirect URI" onClick={() => { navigator.clipboard.writeText(p.redirectUri); toast.success("Copied"); }}><Copy /></Button></p>
+                </div>
                 </div>
               )}
             </div>
