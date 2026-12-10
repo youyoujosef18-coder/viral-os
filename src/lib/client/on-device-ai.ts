@@ -64,7 +64,7 @@ export async function checkSupport(): Promise<{ ok: boolean; reason?: string }> 
     return adapter ? { ok: true } : { ok: false, reason: "WebGPU is present but no usable graphics adapter was found." };
   } catch (err) {
     gpuUsable = false;
-    return { ok: false, reason: (err as Error).message };
+    return { ok: false, reason: describeError(err) };
   }
 }
 
@@ -73,6 +73,29 @@ export function onDeviceHeaders(): Record<string, string> {
   const s = readSettings();
   if (!s.enabled || !hasWebGPU()) return {};
   return { "x-viral-browser-ai": "1", "x-viral-browser-ai-model": s.model };
+}
+
+/**
+ * A readable reason from whatever was thrown. The model runs in a worker, and errors that cross from it
+ * (or from WebGPU) are often plain strings or objects rather than Error instances.
+ */
+export function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message || err.name || "Unknown error";
+  if (typeof err === "string") return err || "Unknown error";
+  if (err && typeof err === "object") {
+    const o = err as { message?: unknown; reason?: unknown; error?: unknown; name?: unknown };
+    for (const v of [o.message, o.reason, o.error, o.name]) {
+      if (typeof v === "string" && v) return v;
+      if (v instanceof Error && v.message) return v.message;
+    }
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== "{}") return json.slice(0, 300);
+    } catch {
+      // not serialisable
+    }
+  }
+  return String(err ?? "Unknown error");
 }
 
 // ---- state store (for the progress indicator and the settings panel) ----
@@ -133,7 +156,8 @@ export function loadModel(): Promise<MLCEngineInterface> {
     loadedModel = null;
     worker?.terminate();
     worker = null;
-    emit({ phase: "error", progress: 0, detail: (err as Error).message, model });
+    console.error("[on-device AI] model failed to load", err);
+    emit({ phase: "error", progress: 0, detail: describeError(err), model });
     throw err;
   });
   return enginePromise;
@@ -178,9 +202,14 @@ export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; m
         temperature: 0.7,
         ...(req.json ? { response_format: { type: "json_object" as const } } : {}),
       });
-      return { text: res.choices[0]?.message?.content ?? "", model };
-    } finally {
       emit({ ...state, phase: "ready", detail: "On-device AI is ready." });
+      return { text: res.choices[0]?.message?.content ?? "", model };
+    } catch (err) {
+      console.error("[on-device AI] generation failed", err);
+      // A failed run can leave the GPU context unusable (lost device, out of memory): start fresh next time.
+      void unload();
+      emit({ phase: "error", progress: 0, detail: describeError(err), model });
+      throw err;
     }
   };
   const next = queue.then(run, run);

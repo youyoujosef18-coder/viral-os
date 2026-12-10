@@ -1,6 +1,6 @@
 "use client";
 
-import { generateOnDevice, onDeviceHeaders, type OnDevicePrompt } from "./on-device-ai";
+import { describeError, generateOnDevice, onDeviceHeaders, type OnDevicePrompt } from "./on-device-ai";
 
 export class ClientApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: unknown) {
@@ -46,7 +46,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
       try {
         answer = await generateOnDevice(d);
       } catch (err) {
-        throw new ClientApiError(503, `On-device AI couldn't run: ${(err as Error).message}`, "on_device_failed");
+        throw new ClientApiError(503, `On-device AI couldn't run: ${describeError(err)}`, "on_device_failed");
       }
       const saved = await send("POST", "/api/v1/ai/browser-answer", { key: d.key, text: answer.text, model: answer.model });
       if (!saved.ok) throw new ClientApiError(saved.status, "Couldn't hand the on-device answer to the server.", "on_device_failed");
