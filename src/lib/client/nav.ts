@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Microscope, Radar, KeyRound, Swords, Clapperboard, PenLine, ImageIcon, ScanSearch, Scissors,
-  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck,
+  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck, UsersRound,
 } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; description: string };
@@ -8,6 +8,13 @@ export type NavItem = { href: string; label: string; icon: React.ComponentType<{
 /** Navigation grouped by the creator's workflow stage. */
 export const NAV: { group: string; items: NavItem[] }[] = [
   { group: "", items: [{ href: "/overview", label: "Overview", icon: LayoutDashboard, description: "Performance and next best actions" }] },
+  {
+    group: "AI Team",
+    items: [
+      { href: "/team", label: "AI Team", icon: UsersRound, description: "AI specialists that work on standing tasks for you" },
+      { href: "/agents", label: "AI Agents", icon: Bot, description: "Reusable AI assistants" },
+    ],
+  },
   {
     group: "Plan",
     items: [
@@ -40,7 +47,6 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { href: "/analytics", label: "Analytics", icon: LineChart, description: "Verified platform metrics" },
       { href: "/experiments", label: "Experiments", icon: FlaskConical, description: "Title, thumbnail and hook tests" },
-      { href: "/agents", label: "AI Agents", icon: Bot, description: "Reusable AI assistants" },
     ],
   },
   {

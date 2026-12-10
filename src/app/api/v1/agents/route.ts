@@ -1,4 +1,4 @@
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { route, parseBody } from "@/lib/api/handler";
 import { schema, withUser } from "@/lib/db/client";
@@ -14,7 +14,7 @@ const agentSchema = z.object({
 });
 
 export const GET = route(async ({ user }) => {
-  const agents = await withUser(user.id, (tx) => tx.select().from(schema.agents).orderBy(desc(schema.agents.createdAt)));
+  const agents = await withUser(user.id, (tx) => tx.select().from(schema.agents).where(eq(schema.agents.team, false)).orderBy(desc(schema.agents.createdAt)));
   return { agents, templates: AGENT_TEMPLATES };
 });
 

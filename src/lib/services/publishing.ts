@@ -488,17 +488,16 @@ async function applyFailure(t: Target, err: unknown): Promise<ProcessResult> {
 }
 
 /** Durable reconciliation: find due work in Postgres regardless of the Redis queue state. */
-export async function findDueTargets(limit = 50) {
+export async function findDueTargets(limit = 50, onlyUserId?: string) {
   const db = serviceDb();
   const stale = sql`now() - (${STALE_LOCK_MINUTES} || ' minutes')::interval`;
+  const due = sql`((${schema.postTargets.status} in ('queued','scheduled') and coalesce(${schema.postTargets.nextAttemptAt}, ${schema.postTargets.scheduledAt}, now()) <= now())
+        or (${schema.postTargets.status} = 'uploading' and ${schema.postTargets.lockedAt} < ${stale})
+        or (${schema.postTargets.status} = 'processing' and coalesce(${schema.postTargets.nextAttemptAt}, now()) <= now() and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})))`;
   return db
     .select({ id: schema.postTargets.id, status: schema.postTargets.status })
     .from(schema.postTargets)
-    .where(
-      sql`((${schema.postTargets.status} in ('queued','scheduled') and coalesce(${schema.postTargets.nextAttemptAt}, ${schema.postTargets.scheduledAt}, now()) <= now())
-        or (${schema.postTargets.status} = 'uploading' and ${schema.postTargets.lockedAt} < ${stale})
-        or (${schema.postTargets.status} = 'processing' and coalesce(${schema.postTargets.nextAttemptAt}, now()) <= now() and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})))`,
-    )
+    .where(onlyUserId ? sql`${due} and ${schema.postTargets.userId} = ${onlyUserId}` : due)
     .orderBy(asc(schema.postTargets.nextAttemptAt))
     .limit(limit);
 }

@@ -655,6 +655,14 @@ export const agents = pgTable("agents", {
   outputFormat: text("output_format").notNull().default("markdown"),
   temperature: real("temperature").notNull().default(0.7),
   enabled: boolean("enabled").notNull().default(true),
+  // AI Team: a member works on a standing task, on demand or on a schedule; a reviewer scores each result.
+  team: boolean("team").notNull().default(false),
+  task: text("task"),
+  criteria: text("criteria"),
+  minScore: integer("min_score").notNull().default(7),
+  schedule: text("schedule").notNull().default("manual"), // manual | daily | weekly
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -669,6 +677,13 @@ export const agentRuns = pgTable("agent_runs", {
   output: text("output"),
   status: text("status").notNull(),
   error: text("error"),
+  /** Reviewer's 0-10 score, feedback, and whether the result passed the member's criteria (AI Team runs). */
+  score: integer("score"),
+  review: text("review"),
+  approved: boolean("approved").notNull().default(false),
+  attempts: integer("attempts").notNull().default(1),
+  trigger: text("trigger").notNull().default("manual"),
+  provider: text("provider"),
   createdAt: createdAt(),
 });
 
