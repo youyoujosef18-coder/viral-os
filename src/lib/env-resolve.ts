@@ -1,3 +1,4 @@
+import { COMPAT_PROVIDERS } from "./ai-catalog";
 import { hkdfSync } from "node:crypto";
 
 /**
@@ -48,6 +49,7 @@ export function resolveEnv<T extends EnvMap>(raw: T): T & EnvMap {
   if (!has("AI_PROVIDER")) {
     if (has("ANTHROPIC_API_KEY")) e.AI_PROVIDER = "anthropic";
     else if (has("OPENAI_API_KEY")) e.AI_PROVIDER = "openai";
+    else if (COMPAT_PROVIDERS.some((p) => has(p.keyVar))) e.AI_PROVIDER = COMPAT_PROVIDERS.find((p) => has(p.keyVar))!.id;
     else if (gatewayOk) e.AI_PROVIDER = "gateway";
   }
   if (!has("IMAGE_PROVIDER")) {

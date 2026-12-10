@@ -6,6 +6,7 @@ import { NotConfiguredError, ApiError } from "../../api/errors";
 import { recordUsage } from "../../usage";
 import { logger } from "../../logger";
 import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
+import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../../ai-catalog";
 import { browserAIContext } from "../../ai-context";
 import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
 
@@ -65,6 +66,29 @@ class OpenAIProvider implements AIProvider {
   }
 }
 
+/** Any OpenAI-compatible service from the catalog (Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI). */
+class CompatProvider implements AIProvider {
+  lastUsage: AIProvider["lastUsage"] = null;
+  private client: OpenAI;
+  constructor(public name: string, apiKey: string, public model: string, baseURL: string) {
+    this.client = new OpenAI({ apiKey, baseURL, defaultHeaders: name === "openrouter" ? { "HTTP-Referer": env().APP_URL ?? "https://viral-os-iota.vercel.app", "X-Title": "VIRAL OS" } : undefined });
+  }
+  async generateText({ system, prompt, maxTokens = 4096 }: GenerateParams) {
+    const res = await this.client.chat.completions.create({
+      model: this.model,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ],
+    });
+    this.lastUsage = { inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null };
+    const text = res.choices[0]?.message?.content ?? "";
+    // Some open models think out loud in <think> tags before answering.
+    return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  }
+}
+
 /** Vercel AI Gateway (OpenAI-compatible). The credential is read per call because the OIDC token rotates. */
 class GatewayProvider implements AIProvider {
   name = "gateway";
@@ -94,9 +118,9 @@ export function setAIProviderForTests(p: AIProvider | null) {
 }
 
 export const AI_SETUP =
-  "Turn on On-device AI in Settings → Integrations (free, runs in Chrome or Edge on a computer), or add a working key for Vercel AI Gateway, Anthropic or OpenAI.";
+  "Add a free Gemini, Groq or OpenRouter key in the owner console (Keys & integrations → AI), turn on On-device AI in Settings → Integrations (free, Chrome or Edge on a computer), or add a working Anthropic, OpenAI or AI Gateway key.";
 
-const PROVIDER_ORDER = ["anthropic", "openai", "gateway"] as const;
+const PROVIDER_ORDER = AI_PROVIDER_IDS;
 
 /**
  * Every configured provider, the chosen one (AI_PROVIDER) first. Tasks fall back to the next one when a
@@ -111,7 +135,10 @@ export function getAIProviders(): AIProvider[] {
     anthropic: () => (e.ANTHROPIC_API_KEY ? new AnthropicProvider(e.ANTHROPIC_API_KEY, e.ANTHROPIC_MODEL) : null),
     openai: () => (e.OPENAI_API_KEY ? new OpenAIProvider(e.OPENAI_API_KEY, e.OPENAI_MODEL, e.OPENAI_BASE_URL) : null),
     gateway: () => (e.AI_GATEWAY_API_KEY || process.env.VERCEL ? new GatewayProvider(e.AI_GATEWAY_MODEL) : null),
-  };
+    ...Object.fromEntries(
+      COMPAT_PROVIDERS.map((p) => [p.id, () => (e[p.keyVar] ? new CompatProvider(p.id, e[p.keyVar]!, e[p.modelVar] || p.defaultModel, p.baseURL) : null)]),
+    ),
+  } as Record<(typeof PROVIDER_ORDER)[number], () => AIProvider | null>;
   const order = [e.AI_PROVIDER, ...PROVIDER_ORDER.filter((p) => p !== e.AI_PROVIDER)] as (typeof PROVIDER_ORDER)[number][];
   if (!PROVIDER_ORDER.includes(order[0])) order.shift();
   return order.map((p) => make[p]()).filter((p): p is AIProvider => p !== null);

@@ -7,6 +7,7 @@ import { ApiError } from "../api/errors";
 import { closeRedis } from "../queue/redis";
 import { logger } from "../logger";
 import { resolveEnv } from "../env-resolve";
+import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../ai-catalog";
 
 /**
  * Keys & integrations the owner can set from the app instead of the hosting dashboard.
@@ -25,13 +26,17 @@ export type ConfigField = {
 };
 
 export const CONFIG_FIELDS: ConfigField[] = [
-  { key: "AI_PROVIDER", label: "AI provider", group: "AI", secret: false, options: ["gateway", "anthropic", "openai", "none"], help: "Leave empty to choose automatically: a pasted key picks its provider, otherwise Vercel AI Gateway." },
+  { key: "AI_PROVIDER", label: "AI provider", group: "AI", secret: false, options: [...AI_PROVIDER_IDS, "none"], help: "Which AI answers first. Leave empty to choose automatically: a pasted key picks its provider. Every other service with a key is tried next if it fails, then on-device AI." },
   { key: "AI_GATEWAY_API_KEY", label: "Vercel AI Gateway key", group: "AI", secret: true, help: "Not needed on Vercel. Needed for the worker or other hosts." },
   { key: "AI_GATEWAY_MODEL", label: "AI Gateway text model", group: "AI", secret: false, help: "Default anthropic/claude-sonnet-5." },
   { key: "ANTHROPIC_API_KEY", label: "Anthropic API key", group: "AI", secret: true, help: "From console.anthropic.com → API keys." },
   { key: "ANTHROPIC_MODEL", label: "Anthropic model", group: "AI", secret: false, help: "Default claude-sonnet-5-5." },
   { key: "OPENAI_API_KEY", label: "OpenAI API key", group: "AI", secret: true, help: "From platform.openai.com → API keys." },
   { key: "OPENAI_MODEL", label: "OpenAI model", group: "AI", secret: false, help: "Default gpt-5-mini." },
+  ...COMPAT_PROVIDERS.flatMap((p): ConfigField[] => [
+    { key: p.keyVar, label: `${p.label} API key${p.free ? " (free tier)" : ""}`, group: "AI", secret: true, help: p.keyHelp },
+    { key: p.modelVar, label: `${p.label} model`, group: "AI", secret: false, help: `Default ${p.defaultModel}.` },
+  ]),
   { key: "IMAGE_PROVIDER", label: "Thumbnail image provider", group: "Thumbnails", secret: false, options: ["gateway", "openai", "none"], help: "Leave empty to choose automatically." },
   { key: "AI_GATEWAY_IMAGE_MODEL", label: "AI Gateway image model", group: "Thumbnails", secret: false, help: "Default openai/gpt-image-2." },
   { key: "OPENAI_IMAGE_MODEL", label: "OpenAI image model", group: "Thumbnails", secret: false, help: "Default gpt-image-1." },

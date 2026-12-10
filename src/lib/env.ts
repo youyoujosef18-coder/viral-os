@@ -1,3 +1,4 @@
+import { COMPAT_PROVIDERS } from "./ai-catalog";
 import { z } from "zod";
 import { resolveEnv } from "./env-resolve";
 import { getConfigOverrides } from "./config-overrides";
@@ -37,12 +38,25 @@ const schema = z.object({
   STORAGE_LOCAL_DIR: z.string().default("./.storage"),
   SUPABASE_STORAGE_BUCKET: z.string().default("media"),
 
-  AI_PROVIDER: z.enum(["anthropic", "openai", "gateway", "mock", "none"]).default("none"),
+  AI_PROVIDER: z.enum(["anthropic", "openai", "gemini", "groq", "openrouter", "mistral", "deepseek", "xai", "gateway", "mock", "none"]).default("none"),
   ANTHROPIC_API_KEY: optional,
   ANTHROPIC_MODEL: z.string().default("claude-sonnet-5-5"),
   OPENAI_API_KEY: optional,
   OPENAI_BASE_URL: optional,
   OPENAI_MODEL: z.string().default("gpt-5-mini"),
+  // OpenAI-compatible services (see src/lib/ai-catalog.ts). Gemini, Groq, OpenRouter and Mistral have free tiers.
+  GEMINI_API_KEY: optional,
+  GEMINI_MODEL: z.string().default("gemini-flash-latest"),
+  GROQ_API_KEY: optional,
+  GROQ_MODEL: z.string().default("openai/gpt-oss-120b"),
+  OPENROUTER_API_KEY: optional,
+  OPENROUTER_MODEL: z.string().default("openrouter/free"),
+  MISTRAL_API_KEY: optional,
+  MISTRAL_MODEL: z.string().default("mistral-small-latest"),
+  DEEPSEEK_API_KEY: optional,
+  DEEPSEEK_MODEL: z.string().default("deepseek-chat"),
+  XAI_API_KEY: optional,
+  XAI_MODEL: z.string().default("grok-4"),
   /** Vercel AI Gateway: on Vercel it signs in with the deployment's OIDC token; elsewhere set AI_GATEWAY_API_KEY. */
   AI_GATEWAY_API_KEY: optional,
   AI_GATEWAY_MODEL: z.string().default("anthropic/claude-sonnet-5"),
@@ -138,6 +152,7 @@ export function integrationStatus(): Record<IntegrationKey, boolean> {
       (e.AI_PROVIDER === "openai" && !!e.OPENAI_API_KEY) ||
       (e.AI_PROVIDER === "gateway" && gatewayReachable(e)) ||
       (e.AI_PROVIDER === "mock" && e.NODE_ENV === "test") ||
+      (e.AI_PROVIDER !== "none" && e.AI_PROVIDER !== "mock" && (!!e.ANTHROPIC_API_KEY || !!e.OPENAI_API_KEY || COMPAT_PROVIDERS.some((p) => !!e[p.keyVar]))) ||
       !!browserAIContext()?.capable,
     image: (e.IMAGE_PROVIDER === "openai" && !!e.OPENAI_API_KEY) || (e.IMAGE_PROVIDER === "gateway" && gatewayReachable(e)),
     youtube_oauth: !!e.GOOGLE_CLIENT_ID && !!e.GOOGLE_CLIENT_SECRET,

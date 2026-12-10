@@ -14,6 +14,7 @@ export const ON_DEVICE_MODELS = [
 ] as const;
 export const DEFAULT_MODEL = ON_DEVICE_MODELS[1].id;
 const CONTEXT_WINDOW = 8192;
+const contextWindowFor = (model: string) => (model.includes("7B") ? 4096 : CONTEXT_WINDOW);
 const SETTINGS_KEY = "viralos.onDeviceAI";
 
 type Settings = { enabled: boolean; model: string };
@@ -147,7 +148,8 @@ export function loadModel(): Promise<MLCEngineInterface> {
     const engine = await CreateMLCEngine(
       model,
       { initProgressCallback: (r) => emit({ phase: "loading", progress: r.progress, detail: r.text, model }) },
-      { context_window_size: CONTEXT_WINDOW },
+      // The 7B model leaves little graphics memory spare; a shorter context keeps its working memory smaller.
+      { context_window_size: contextWindowFor(model) },
     );
     emit({ phase: "ready", progress: 1, detail: "On-device AI is ready.", model });
     return engine;
@@ -187,15 +189,48 @@ let queue: Promise<unknown> = Promise.resolve();
 
 export type OnDevicePrompt = { system: string; prompt: string; maxTokens: number; json: boolean };
 
+/** The next smaller model, used when the graphics card runs out of memory. */
+function smallerModel(model: string): string | null {
+  const i = ON_DEVICE_MODELS.findIndex((m) => m.id === model);
+  return i > 0 ? ON_DEVICE_MODELS[i - 1].id : null;
+}
+
+/** WebGPU ran out of memory or lost the device; everything after that fails with "already been disposed". */
+export function isOutOfGpuMemory(err: unknown) {
+  return /device was lost|devicelost|out of memory|insufficient memory|already been disposed|allocation/i.test(describeError(err));
+}
+
 export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; model: string }> {
-  const run = async () => {
+  const run = async (): Promise<{ text: string; model: string }> => {
+    try {
+      return await runOnce(req);
+    } catch (err) {
+      const current = loadedModel ?? readSettings().model;
+      const smaller = isOutOfGpuMemory(err) ? smallerModel(current) : null;
+      if (!smaller) throw err;
+      // Too big for this computer's graphics memory: drop to the next smaller model, remember it, retry.
+      const label = ON_DEVICE_MODELS.find((m) => m.id === smaller)?.label ?? smaller;
+      console.warn(`[on-device AI] ${current} ran out of graphics memory; switching to ${smaller}`);
+      await unload();
+      saveSettings({ model: smaller });
+      emit({ phase: "loading", progress: 0, detail: `Your graphics card ran out of memory, so on-device AI is switching to the ${label} model (downloads once).`, model: smaller });
+      return run();
+    }
+  };
+  const next = queue.then(run, run);
+  queue = next.catch(() => undefined);
+  return next;
+}
+
+async function runOnce(req: OnDevicePrompt): Promise<{ text: string; model: string }> {
+  {
     const engine = await loadModel();
     const model = loadedModel ?? readSettings().model;
     emit({ phase: "generating", progress: 1, detail: "Writing with on-device AI…", model });
     try {
       // Keep prompt + answer inside the context window (≈3.5 characters per token).
       const promptTokens = Math.ceil((req.system.length + req.prompt.length) / 3.5);
-      const maxTokens = Math.max(256, Math.min(req.maxTokens, CONTEXT_WINDOW - promptTokens - 64));
+      const maxTokens = Math.max(256, Math.min(req.maxTokens, contextWindowFor(model) - promptTokens - 64));
       // JSON is requested in the instructions, not with web-llm's json_object mode: in web-llm 0.2.89 that mode
       // crashes inside its grammar matcher ("Cannot pass non-string to std::string", then "Cannot pass deleted
       // object as a pointer of type GrammarMatcher") and leaves the engine unusable. The server's JSON reader
@@ -218,8 +253,5 @@ export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; m
       emit({ phase: "error", progress: 0, detail: describeError(err), model });
       throw err;
     }
-  };
-  const next = queue.then(run, run);
-  queue = next.catch(() => undefined);
-  return next;
+  }
 }
