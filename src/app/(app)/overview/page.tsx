@@ -1,5 +1,6 @@
 "use client";
 
+import { displayName } from "@/lib/account-settings";
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -263,7 +264,7 @@ export default function OverviewPage() {
               <li key={c.id} className="flex items-center gap-3 px-5 py-2.5">
                 <PlatformMark platform={c.platform} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13.5px]">{c.accountName}</span>
+                  <span className="block truncate text-[13.5px]">{displayName(c)}</span>
                   <span className="text-xs text-muted">Synced {fmtRelative(c.lastSyncedAt)}</span>
                 </span>
                 <StatusBadge status={c.status} />
@@ -310,7 +311,7 @@ export default function OverviewPage() {
             {!!connections?.length && (
               <Select value={connectionId} onChange={(e) => setConnectionId(e.target.value)} className="w-40" aria-label="Account filter">
                 <option value="">All accounts</option>
-                {connections.map((c) => <option key={c.id} value={c.id}>{c.accountName}</option>)}
+                {connections.map((c) => <option key={c.id} value={c.id}>{PLATFORM_LABEL[c.platform] ?? c.platform}: {displayName(c)}</option>)}
               </Select>
             )}
             <Button onClick={() => sync.mutate()} loading={sync.isPending}><RefreshCw /> Refresh</Button>

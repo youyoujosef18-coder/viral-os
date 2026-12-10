@@ -6,7 +6,7 @@
  */
 import "dotenv/config";
 import { Worker, type Job } from "bullmq";
-import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { QUEUE_NAMES, getQueue, type AutomationJob, type ClipQueueJob, type PublishJob, type SyncJob } from "../lib/queue/queues";
 import { reconcileClips, renderClipRow, runClipJob } from "../lib/services/clipping";
 import { redisConnectionOptions, getRedis, closeRedis } from "../lib/queue/redis";
@@ -15,7 +15,7 @@ import { dispatchScheduledWorkflows, executeWorkflowRun } from "../lib/services/
 import { syncConnection } from "../lib/services/analytics";
 import { refreshTrends } from "../lib/services/trends";
 import { refreshCompetitor } from "../lib/services/competitors";
-import { getValidAccessToken } from "../lib/services/connections";
+import { connectionsForAutoSync, getValidAccessToken } from "../lib/services/connections";
 import { serviceDb, schema, closeDb } from "../lib/db/client";
 import { logger } from "../lib/logger";
 import { loadConfigOverrides } from "../lib/services/config";
@@ -69,7 +69,8 @@ export async function reconcile() {
 }
 
 async function syncAllConnections() {
-  const conns = await serviceDb().select({ id: schema.platformConnections.id }).from(schema.platformConnections).where(inArray(schema.platformConnections.status, ["active", "error"]));
+  // Accounts with automatic sync turned off in their settings are only synced on request.
+  const conns = (await connectionsForAutoSync()).map((id) => ({ id }));
   for (const c of conns) {
     try {
       await syncConnection(c.id);

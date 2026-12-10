@@ -1,3 +1,4 @@
+import { displayName, isPaused, withFooter } from "../account-settings";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { serviceDb, schema, withUser } from "../db/client";
@@ -49,7 +50,7 @@ export const postInputSchema = z.object({
   thumbnailAssetId: z.string().uuid().nullable().optional(),
   timezone: z.string().refine(isValidTimeZone, "Unknown timezone").default("UTC"),
   status: z.enum(["draft", "needs_review", "ready"]).default("draft"),
-  targets: z.array(targetInputSchema).max(10).default([]),
+  targets: z.array(targetInputSchema).max(100).default([]),
 });
 
 export type PostInput = z.infer<typeof postInputSchema>;
@@ -116,10 +117,11 @@ async function validateTargets(userId: string, input: PostInput): Promise<string
       for (const p of adapter.validate({
         media: { mimeType: media.mimeType, sizeBytes: media.sizeBytes, kind: media.kind, durationSeconds: media.durationSeconds },
         title: t.title ?? input.title,
-        caption: t.caption || input.baseCaption,
+        // The account's caption footer is added at publish time, so check the length with it.
+        caption: withFooter(t.caption || input.baseCaption, conn.settings),
         privacy: t.privacy,
       })) {
-        problems.push(`${adapter.displayName} (${conn.accountName ?? conn.accountHandle ?? "account"}): ${p}`);
+        problems.push(`${adapter.displayName} (${displayName(conn)}): ${p}`);
       }
     }
     return problems;
@@ -268,6 +270,10 @@ export async function queuePost(userId: string, postId: string, opts: { schedule
     targets: targets.map((t) => ({ connectionId: t.connectionId!, title: t.title, caption: t.caption, hashtags: t.hashtags, privacy: t.privacy, options: t.options, thumbnailAssetId: t.thumbnailAssetId })),
   };
   const problems = await validateTargets(userId, input);
+  const conns = await withUser(userId, (tx) => tx.select().from(schema.platformConnections).where(inArray(schema.platformConnections.id, targets.map((t) => t.connectionId!).filter(Boolean))));
+  for (const c of conns.filter((c) => isPaused(c.settings))) {
+    problems.push(`${displayName(c)}: publishing to this account is paused. Resume it in Settings → Connections → Account settings, or remove it from this post.`);
+  }
   if (problems.length) throw new ApiError(422, "Fix these issues before publishing.", "publish_validation", problems);
   const pending = targets.filter((t) => EDITABLE.includes(t.status) && t.status !== "cancelled");
   if (pending.length === 0) throw new ApiError(409, "Nothing to publish: every target is already queued, publishing or published.", "nothing_to_publish");
@@ -391,6 +397,9 @@ async function processTargetUnmetered(targetId: string, mode: "publish" | "poll"
     if (!t.connectionId) throw new ProviderError("The connected account for this target was removed.", { userAction: true });
     const [conn] = await db.select().from(schema.platformConnections).where(eq(schema.platformConnections.id, t.connectionId));
     if (!conn) throw new ProviderError("The connected account for this target was removed.", { userAction: true });
+    if (mode === "publish" && isPaused(conn.settings)) {
+      throw new ProviderError("Publishing to this account is paused. Resume it in Settings → Connections → Account settings, then retry.", { userAction: true });
+    }
     const [post] = await db.select().from(schema.posts).where(eq(schema.posts.id, t.postId));
     const media = await mediaSource(t.userId, post?.mediaAssetId ?? null);
     if (!media) throw new ProviderError("The media file for this post is missing.", { userAction: true });
@@ -403,7 +412,7 @@ async function processTargetUnmetered(targetId: string, mode: "publish" | "poll"
       accessToken,
       account: { externalAccountId: conn.externalAccountId, metadata: conn.metadata },
       title: t.title ?? post?.title ?? null,
-      caption: t.caption || post?.baseCaption || "",
+      caption: withFooter(t.caption || post?.baseCaption || "", conn.settings),
       hashtags: t.hashtags,
       privacy: t.privacy,
       options: t.options,

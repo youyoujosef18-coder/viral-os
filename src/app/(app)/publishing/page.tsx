@@ -14,6 +14,7 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { MediaPicker } from "@/components/ui/media-picker";
 import { CaptionEditor } from "@/components/ui/caption-editor";
 import { cn, fmtDate, fmtRelative, statusLabel, PLATFORM_LABEL } from "@/lib/client/utils";
+import { displayName, isPaused, withFooter } from "@/lib/account-settings";
 
 type Target = { id: string; postId: string; connectionId: string | null; platform: string; title: string | null; caption: string; hashtags: string[]; privacy: string; options: Record<string, unknown>; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; attempts: number; nextAttemptAt: string | null; providerPostId: string | null; publicationUrl: string | null; publishedAt: string | null; lastError: string | null; lastErrorCode: string | null; idempotencyKey: string };
 type Post = { id: string; title: string; baseCaption: string; projectId: string | null; mediaAssetId: string | null; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; timezone: string; updatedAt: string; createdAt: string; targets: Target[] };
@@ -73,8 +74,19 @@ export default function PublishingPage() {
 
 type TargetDraft = { connectionId: string; platform: string; title: string; caption: string; hashtags: string; privacy: string; options: Record<string, unknown>; thumbnailAssetId: string | null; customCaption: boolean };
 
+// A new destination starts from that account's own settings (Settings → Connections → Account settings).
 function defaultsFor(c: Connection): TargetDraft {
-  return { connectionId: c.id, platform: c.platform, title: "", caption: "", hashtags: "", privacy: c.platform === "tiktok" ? "SELF_ONLY" : c.platform === "youtube" ? "private" : "public", options: c.platform === "youtube" ? { categoryId: "22", madeForKids: false } : c.platform === "instagram" ? { shareToFeed: true } : { disableComment: false, disableDuet: false, disableStitch: false, isAiGenerated: false }, thumbnailAssetId: null, customCaption: false };
+  const p = c.settings?.posting ?? {};
+  const fallbackPrivacy = c.platform === "tiktok" ? "SELF_ONLY" : c.platform === "youtube" ? "private" : "public";
+  const privacy = p.defaultPrivacy && PRIVACY[c.platform]?.some((o) => o.value === p.defaultPrivacy) ? p.defaultPrivacy : fallbackPrivacy;
+  const options =
+    c.platform === "youtube"
+      ? { categoryId: p.youtube?.categoryId ?? "22", madeForKids: p.youtube?.madeForKids ?? false }
+      : c.platform === "instagram"
+        ? { shareToFeed: p.instagram?.shareToFeed ?? true }
+        : { disableComment: p.tiktok?.disableComment ?? false, disableDuet: p.tiktok?.disableDuet ?? false, disableStitch: p.tiktok?.disableStitch ?? false, isAiGenerated: p.tiktok?.isAiGenerated ?? false };
+  const hashtags = (p.defaultHashtags ?? []).map((h) => `#${h.replace(/^#+/, "")}`).join(" ");
+  return { connectionId: c.id, platform: c.platform, title: "", caption: "", hashtags, privacy, options, thumbnailAssetId: null, customCaption: false };
 }
 
 function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; projectId: string | null; onClose: () => void; onSaved: (id: string) => void }) {
@@ -123,8 +135,10 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
       if (!mediaId) p.push("Attach a video or image.");
       if (!targets.length) p.push("Select at least one connected account.");
       for (const t of targets) {
-        const cap = t.customCaption ? t.caption : caption;
-        if (cap.length > CAPTION_LIMIT[t.platform]) p.push(`${PLATFORM_LABEL[t.platform]} caption is over ${CAPTION_LIMIT[t.platform]} characters.`);
+        const conn = connections?.find((c) => c.id === t.connectionId);
+        const cap = withFooter(t.customCaption ? t.caption : caption, conn?.settings);
+        if (cap.length > CAPTION_LIMIT[t.platform]) p.push(`${PLATFORM_LABEL[t.platform]} caption${conn ? ` for ${displayName(conn)}` : ""} is over ${CAPTION_LIMIT[t.platform]} characters${conn?.settings?.posting?.captionFooter ? " (including its caption footer)" : ""}.`);
+        if (conn && isPaused(conn.settings)) p.push(`${displayName(conn)}: publishing to this account is paused. Resume it in Settings → Connections, or remove it from this post.`);
         if (t.platform === "youtube" && (t.title || title).length > 100) p.push("YouTube titles are limited to 100 characters.");
       }
       if (mode === "schedule") {
@@ -202,14 +216,14 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
               <div className="flex flex-wrap gap-2">
                 {active.map((c) => {
                   const on = targets.some((t) => t.connectionId === c.id);
-                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{c.accountName}{c.status !== "active" && <Badge tone="warning">check</Badge>}</button>;
+                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{displayName(c)}{c.status !== "active" && <Badge tone="warning">check</Badge>}{isPaused(c.settings) && <Badge tone="warning">paused</Badge>}</button>;
                 })}
               </div>
               {targets.map((t) => {
                 const conn = active.find((c) => c.id === t.connectionId);
                 return (
                   <section key={t.connectionId} className="rounded-md border border-line-soft bg-ink-2 p-4" aria-label={`${PLATFORM_LABEL[t.platform]} settings`}>
-                    <p className="mb-3 flex items-center gap-2 text-[13.5px] font-medium"><PlatformMark platform={t.platform} />{conn?.accountName}</p>
+                    <p className="mb-3 flex items-center gap-2 text-[13.5px] font-medium"><PlatformMark platform={t.platform} />{conn ? displayName(conn) : PLATFORM_LABEL[t.platform]}{conn && isPaused(conn.settings) && <Badge tone="warning">Publishing paused</Badge>}</p>
                     <div className="grid gap-3 sm:grid-cols-2">
                       {t.platform === "youtube" && <Field label="YouTube title" htmlFor={`yt-${t.connectionId}`} hint={`${(t.title || title).length}/100`}><Input id={`yt-${t.connectionId}`} value={t.title} placeholder={title} onChange={(e) => patch(t.connectionId, { title: e.target.value })} /></Field>}
                       <Field label="Privacy" htmlFor={`pv-${t.connectionId}`} hint={t.platform === "tiktok" ? "Unaudited TikTok apps can only post as 'Only me'." : undefined}><Select id={`pv-${t.connectionId}`} value={t.privacy} onChange={(e) => patch(t.connectionId, { privacy: e.target.value })}>{PRIVACY[t.platform].map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></Field>
@@ -221,6 +235,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
                     </div>
                     <label className="mt-3 flex items-center gap-2 text-[13px]"><Switch checked={t.customCaption} onCheckedChange={(v) => patch(t.connectionId, { customCaption: v, caption: v ? t.caption || caption : "" })} label="Custom caption" />Use a custom caption for {PLATFORM_LABEL[t.platform]}</label>
                     {t.customCaption && <div className="mt-2"><CaptionEditor value={t.caption} onChange={(v) => patch(t.connectionId, { caption: v })} limit={CAPTION_LIMIT[t.platform]} ariaLabel={`${PLATFORM_LABEL[t.platform]} caption`} /></div>}
+                    {conn?.settings?.posting?.captionFooter?.trim() && <p className="mt-2 text-xs text-muted">This account adds its caption footer when it publishes: <span className="whitespace-pre-wrap text-fg">{conn.settings.posting.captionFooter.trim()}</span></p>}
                     <div className="mt-3"><Field label={`${PLATFORM_LABEL[t.platform]} thumbnail`} hint="Optional per-platform override."><MediaPicker value={t.thumbnailAssetId} onChange={(id) => patch(t.connectionId, { thumbnailAssetId: id })} kind="image" label="Choose image" /></Field></div>
                   </section>
                 );
@@ -233,7 +248,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
           {!targets.length ? <p className="text-[13px] text-muted">Select accounts on the Platforms tab to preview each post.</p> : (
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {targets.map((t) => {
-                const cap = t.customCaption ? t.caption : caption;
+                const cap = withFooter(t.customCaption ? t.caption : caption, connections?.find((c) => c.id === t.connectionId)?.settings);
                 const tags = t.hashtags.split(/[\s,]+/).filter(Boolean).map((h) => `#${h.replace(/^#+/, "")}`).join(" ");
                 const vertical = t.platform !== "youtube";
                 return (

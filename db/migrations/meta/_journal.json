@@ -64,6 +64,13 @@
       "when": 1796819174850,
       "tag": "0008_ai_browser_answers",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796938068285,
+      "tag": "0009_account_settings",
+      "breakpoints": true
     }
   ]
 }

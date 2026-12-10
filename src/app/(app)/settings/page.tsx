@@ -7,13 +7,16 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { CheckCircle2, CircleDashed, Copy, ExternalLink, RefreshCw, Unplug, PlugZap, LogOut } from "lucide-react";
+import { BarChart3, CheckCircle2, CircleDashed, Copy, ExternalLink, RefreshCw, Unplug, PlugZap, LogOut, SlidersHorizontal } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useAction, useApiQuery, useConnections, useMe } from "@/lib/client/hooks";
 import { Badge, Button, ConfirmDialog, Field, Input, PageHeader, Panel, PanelHeader, Select, SkeletonRows, TabPanel, Tabs } from "@/components/ui/primitives";
 import { PlatformMark, StatusBadge } from "@/components/ui/domain";
 import { fmtDate, fmtRelative, PLATFORM_LABEL } from "@/lib/client/utils";
 import { OnDeviceAIPanel } from "@/components/shell/on-device-ai";
+import { AccountSettingsDialog } from "@/components/account-settings-dialog";
+import { countedInTotals, displayName, isPaused } from "@/lib/account-settings";
+import type { Connection } from "@/lib/client/hooks";
 
 type Integrations = {
   status: Record<string, boolean>;
@@ -84,6 +87,7 @@ function ConnectionsTab() {
   const me = useApiQuery<{ role?: string }>(["me", "settings-owner"], "/api/v1/me");
   const isOwner = me.data?.role === "owner";
   const [disc, setDisc] = React.useState<string | null>(null);
+  const [editing, setEditing] = React.useState<Connection | null>(null);
   const sync = useAction((id: string) => api.post(`/api/v1/connections/${id}/sync`), { invalidate: [["connections"], ["overview"]], success: "Synced" });
   const disconnect = useAction((id: string) => api.del(`/api/v1/connections/${id}`), { invalidate: [["connections"]], success: "Disconnected", onSuccess: () => setDisc(null) });
   if (isLoading || integ.isLoading) return <Panel><SkeletonRows /></Panel>;
@@ -99,10 +103,19 @@ function ConnectionsTab() {
                 <ul className="mb-4 space-y-3">
                   {mine.map((c) => (
                     <li key={c.id} className="rounded-md border border-line-soft bg-ink-2 p-3">
-                      <div className="flex items-center gap-2">{c.avatarUrl && <img src={c.avatarUrl} alt="" className="size-7 rounded-full" />}<span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] font-medium">{c.accountName}</span><span className="text-xs text-faint">{c.accountHandle}</span></span><StatusBadge status={c.status} /></div>
+                      <div className="flex items-center gap-2">{c.avatarUrl && <img src={c.avatarUrl} alt="" className="size-7 rounded-full" />}<span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] font-medium">{displayName(c)}</span><span className="text-xs text-faint">{c.settings?.label ? [c.accountName, c.accountHandle].filter(Boolean).join(" · ") : c.accountHandle}</span></span><StatusBadge status={c.status} /></div>
+                      {(isPaused(c.settings) || !countedInTotals(c.settings) || c.settings?.analytics?.autoSync === false) && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {isPaused(c.settings) && <Badge tone="warning">Publishing paused</Badge>}
+                          {c.settings?.analytics?.autoSync === false && <Badge>Auto sync off</Badge>}
+                          {!countedInTotals(c.settings) && <Badge>Not in totals</Badge>}
+                        </div>
+                      )}
                       <p className="mt-2 text-xs text-muted">Synced {fmtRelative(c.lastSyncedAt)}{c.tokenExpiresAt ? `. Token renews before ${fmtDate(c.tokenExpiresAt, true)}` : ""}</p>
                       {c.lastError && <p className="mt-1 text-xs text-danger">{c.lastError}</p>}
-                      <div className="mt-2 flex gap-1">
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(c)}><SlidersHorizontal /> Account settings</Button>
+                        <Link href={`/analytics?account=${c.id}`}><Button size="sm" variant="ghost"><BarChart3 /> Analytics</Button></Link>
                         <Button size="sm" variant="ghost" onClick={() => sync.mutate(c.id)} loading={sync.isPending && sync.variables === c.id}><RefreshCw /> Sync</Button>
                         {c.status !== "active" && <a href={`/api/oauth/${p.platform}/start`}><Button size="sm"><PlugZap /> Reconnect</Button></a>}
                         <Button size="sm" variant="ghost" onClick={() => setDisc(c.id)}><Unplug /> Disconnect</Button>
@@ -112,7 +125,10 @@ function ConnectionsTab() {
                 </ul>
               ) : <p className="mb-4 text-[13px] text-muted">No {p.name} account connected.</p>}
               {p.configured ? (
-                <a href={`/api/oauth/${p.platform}/start`} className="mt-auto"><Button variant={mine.length ? "secondary" : "primary"} className="w-full"><PlugZap /> {mine.length ? "Connect another account" : `Connect ${p.name}`}</Button></a>
+                <div className="mt-auto space-y-2">
+                  <a href={`/api/oauth/${p.platform}/start`} className="block"><Button variant={mine.length ? "secondary" : "primary"} className="w-full"><PlugZap /> {mine.length ? "Connect another account" : `Connect ${p.name}`}</Button></a>
+                  <p className="text-xs leading-relaxed text-faint">{mine.length ? `${mine.length} connected. No limit on accounts. ` : "Connect as many accounts as you like. "}{ADD_ACCOUNT_HINT[p.platform] ?? ""}</p>
+                </div>
               ) : (
                 <div className="mt-auto space-y-3">
                   {isOwner ? (
@@ -140,10 +156,18 @@ function ConnectionsTab() {
           </Panel>
         );
       })}
+      <AccountSettingsDialog connection={editing} onClose={() => setEditing(null)} />
       <ConfirmDialog open={!!disc} onOpenChange={(o) => !o && setDisc(null)} title="Disconnect this account?" description="VIRAL OS revokes its access where the platform supports it and deletes the stored tokens. Scheduled posts to this account will fail until you reconnect." confirmLabel="Disconnect" onConfirm={() => disc && disconnect.mutate(disc)} loading={disconnect.isPending} />
     </div>
   );
 }
+
+// How to add a second account on each platform's own sign-in page.
+const ADD_ACCOUNT_HINT: Record<string, string> = {
+  youtube: "Google asks which account or channel to use each time.",
+  tiktok: "To add a different TikTok account, switch accounts on TikTok's page (or log out of TikTok in this browser first).",
+  instagram: "Instagram asks you to log in each time, so you can pick a different account.",
+};
 
 function IntegrationsTab() {
   const integ = useApiQuery<Integrations>(["integrations"], "/api/v1/integrations");

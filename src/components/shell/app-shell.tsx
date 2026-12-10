@@ -1,5 +1,6 @@
 "use client";
 
+import { displayName } from "@/lib/account-settings";
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -224,7 +225,7 @@ function ConnectionHealth() {
     );
   const bad = data.filter((c) => c.status !== "active");
   return (
-    <Tooltip content={bad.length ? `${bad.length} account(s) need attention: ${bad.map((b) => b.accountName).join(", ")}` : "All connected accounts are healthy"}>
+    <Tooltip content={bad.length ? `${bad.length} account(s) need attention: ${bad.map((b) => displayName(b)).join(", ")}` : "All connected accounts are healthy"}>
       <Link href="/settings?tab=connections" className="hidden items-center gap-1 md:flex" aria-label="Connected account status">
         {data.slice(0, 4).map((c) => (
           <span key={c.id} className="relative">

@@ -1,4 +1,5 @@
-import { and, desc, eq, gte, inArray, lte, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, notInArray, or, type SQL } from "drizzle-orm";
+import { countedInTotals } from "../account-settings";
 import { serviceDb, schema, withUser } from "../db/client";
 import { getAdapter } from "../providers/platforms";
 import { getValidAccessToken, markConnectionError } from "./connections";
@@ -76,6 +77,13 @@ export async function getOverview(userId: string, opts: { days: number; platform
     const base = [gte(ms.capturedAt, new Date(Date.now() - 400 * 86400_000))];
     if (opts.platform) base.push(eq(ms.platform, opts.platform));
     if (opts.connectionId) base.push(eq(ms.connectionId, opts.connectionId));
+    else {
+      // Accounts switched out of totals in their settings are left out unless chosen on their own.
+      const excluded = (await tx.select({ id: schema.platformConnections.id, settings: schema.platformConnections.settings }).from(schema.platformConnections))
+        .filter((c) => !countedInTotals(c.settings))
+        .map((c) => c.id);
+      if (excluded.length) base.push(or(isNull(ms.connectionId), notInArray(ms.connectionId, excluded))!);
+    }
     const where = (...extra: SQL[]) => and(...base, ...extra);
 
     const [latestAccounts, olderAccounts, content, dailyRows, dailyConnRows, connections] = await Promise.all([
@@ -187,14 +195,16 @@ export async function getOverview(userId: string, opts: { days: number; platform
   });
 }
 
-export async function getContentTable(userId: string, opts: { platform?: Platform }) {
+export async function getContentTable(userId: string, opts: { platform?: Platform; connectionId?: string }) {
   return withUser(userId, async (tx) => {
     const conds = [eq(ms.scope, "content")];
     if (opts.platform) conds.push(eq(ms.platform, opts.platform));
+    if (opts.connectionId) conds.push(eq(ms.connectionId, opts.connectionId));
     const rows = await tx.selectDistinctOn([ms.platform, ms.externalId]).from(ms).where(and(...conds)).orderBy(ms.platform, ms.externalId, desc(ms.capturedAt));
     return rows.sort((a, b) => +b.capturedAt - +a.capturedAt).map((c) => ({
       id: c.id,
       platform: c.platform,
+      connectionId: c.connectionId,
       externalId: c.externalId,
       title: c.title,
       url: c.url,

@@ -115,7 +115,8 @@ export const youtubeAdapter: PlatformAdapter = {
       response_type: "code",
       scope: youtubeScopes().join(" "),
       access_type: "offline",
-      prompt: "consent",
+      // select_account: show Google's account chooser so another channel/account can be connected.
+      prompt: "select_account consent",
       include_granted_scopes: "true",
       state,
     });

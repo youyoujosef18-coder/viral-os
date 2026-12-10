@@ -85,6 +85,8 @@ export const instagramAdapter: PlatformAdapter = {
       response_type: "code",
       scope: INSTAGRAM_SCOPES.join(","),
       state,
+      // Ask Instagram to sign in again rather than reuse the current session, so another account can be connected.
+      force_reauth: "true",
     });
     return `${AUTH_URL}?${p}`;
   },

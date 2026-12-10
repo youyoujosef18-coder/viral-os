@@ -1,5 +1,7 @@
-import { and, eq } from "drizzle-orm";
-import { serviceDb, schema } from "../db/client";
+import { and, eq, inArray } from "drizzle-orm";
+import { serviceDb, schema, withUser } from "../db/client";
+import { autoSyncOn, PRIVACY_OPTIONS, type AccountSettings } from "../account-settings";
+import { ApiError } from "../api/errors";
 import { decryptSecret, encryptSecret } from "../crypto";
 import { getAdapter } from "../providers/platforms";
 import { ProviderError } from "../providers/http";
@@ -22,6 +24,7 @@ export function toPublicConnection(c: ConnectionRow) {
     tokenExpiresAt: c.tokenExpiresAt,
     lastSyncedAt: c.lastSyncedAt,
     lastError: c.lastError,
+    settings: c.settings ?? {},
     createdAt: c.createdAt,
   };
 }
@@ -150,4 +153,24 @@ export async function disconnect(userId: string, connectionId: string) {
   }
   await serviceDb().delete(schema.platformConnections).where(eq(schema.platformConnections.id, conn.id));
   return true;
+}
+
+/** Save one account's own settings. Returns null when the account isn't the user's. */
+export async function updateConnectionSettings(userId: string, connectionId: string, settings: AccountSettings) {
+  return withUser(userId, async (tx) => {
+    const [conn] = await tx.select().from(schema.platformConnections).where(eq(schema.platformConnections.id, connectionId)).for("update");
+    if (!conn) return null;
+    const privacy = settings.posting?.defaultPrivacy;
+    if (privacy && !PRIVACY_OPTIONS[conn.platform]?.some((o) => o.value === privacy)) {
+      throw new ApiError(400, `Default visibility must be one of: ${PRIVACY_OPTIONS[conn.platform].map((o) => o.label).join(", ")}.`, "invalid_value");
+    }
+    const [updated] = await tx.update(schema.platformConnections).set({ settings, updatedAt: new Date() }).where(eq(schema.platformConnections.id, connectionId)).returning();
+    return updated;
+  });
+}
+
+/** Accounts the scheduled analytics sync should refresh: connected, with automatic sync left on. */
+export async function connectionsForAutoSync() {
+  const all = await serviceDb().select({ id: schema.platformConnections.id, settings: schema.platformConnections.settings }).from(schema.platformConnections).where(inArray(schema.platformConnections.status, ["active", "error"]));
+  return all.filter((c) => autoSyncOn(c.settings)).map((c) => c.id);
 }

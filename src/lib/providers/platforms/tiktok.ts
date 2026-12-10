@@ -136,6 +136,8 @@ export const tiktokAdapter: PlatformAdapter = {
       response_type: "code",
       redirect_uri: redirectUri,
       state,
+      // Ask TikTok to show its login screen instead of reusing the signed-in account, so another account can be connected.
+      disable_auto_auth: "1",
     });
     return `${AUTH_URL}?${p}`;
   },

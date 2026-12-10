@@ -2,18 +2,20 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { LineChart, RefreshCw, Download } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useAction, useApiQuery, useConnections } from "@/lib/client/hooks";
-import { Button, EmptyState, ErrorState, PageHeader, Panel, PanelHeader, Select, Skeleton, SkeletonRows, SourceTag, Stat } from "@/components/ui/primitives";
+import { Badge, Button, EmptyState, ErrorState, PageHeader, Panel, PanelHeader, Select, Skeleton, SkeletonRows, SourceTag, Stat } from "@/components/ui/primitives";
 import { PlatformMark, StatusBadge } from "@/components/ui/domain";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { RangePicker, SeriesChart, BarsChart } from "@/components/charts";
-import { fmtDate, fmtNum, fmtPct, fmtRelative } from "@/lib/client/utils";
+import { fmtDate, fmtNum, fmtPct, fmtRelative, PLATFORM_LABEL } from "@/lib/client/utils";
+import { countedInTotals, displayName } from "@/lib/account-settings";
 
-type Row = { id: string; platform: string; externalId: string; title: string | null; url: string | null; thumbnailUrl: string | null; publishedAt: string | null; capturedAt: string; views: number | null; likes: number | null; comments: number | null; shares: number | null; engagementRate: number | null };
+type Row = { id: string; platform: string; connectionId?: string | null; externalId: string; title: string | null; url: string | null; thumbnailUrl: string | null; publishedAt: string | null; capturedAt: string; views: number | null; likes: number | null; comments: number | null; shares: number | null; engagementRate: number | null };
 type Overview = { kpis: { views: { value: number | null; previous: number | null; source: string }; audience: { value: number | null; growth: number | null }; engagementRate: { value: number | null; previous: number | null }; postsPublished: { value: number } }; series: Record<string, number | string>[]; lastCapturedAt: string | null };
 
 const csv = (rows: Row[]) => {
@@ -24,11 +26,23 @@ const csv = (rows: Row[]) => {
 export default function AnalyticsPage() {
   const qc = useQueryClient();
   const [platform, setPlatform] = React.useState("");
+  // One account's own analytics: picked here, or opened from Settings → Connections (?account=<id>).
+  const params = useSearchParams();
+  const [account, setAccount] = React.useState(() => params.get("account") ?? "");
   const [days, setDays] = React.useState(30);
   const { data: connections } = useConnections();
   const [now] = React.useState(() => Date.now());
-  const content = useApiQuery<Row[]>(["analytics-content", platform], `/api/v1/analytics/content${platform ? `?platform=${platform}` : ""}`);
-  const overview = useApiQuery<Overview>(["overview", "analytics", days, platform], `/api/v1/analytics/overview?days=${days}${platform ? `&platform=${platform}` : ""}`);
+  const accountConn = connections?.find((c) => c.id === account);
+  const filter = account ? `connectionId=${account}` : platform ? `platform=${platform}` : "";
+  const content = useApiQuery<Row[]>(["analytics-content", platform, account], `/api/v1/analytics/content${filter ? `?${filter}` : ""}`);
+  const overview = useApiQuery<Overview>(["overview", "analytics", days, platform, account], `/api/v1/analytics/overview?days=${days}${filter ? `&${filter}` : ""}`);
+  const pickAccount = (id: string) => {
+    setAccount(id);
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("account", id);
+    else url.searchParams.delete("account");
+    window.history.replaceState(null, "", url);
+  };
   const sync = useAction(() => api.post<{ results: { ok: boolean; error?: string }[] }>("/api/v1/analytics/sync"), {
     onSuccess: (r) => {
       const bad = r.results.filter((x) => !x.ok);
@@ -63,7 +77,7 @@ export default function AnalyticsPage() {
 
   return (
     <div>
-      <PageHeader title="Analytics" description="Only numbers retrieved from the platforms' official APIs. Nothing here is estimated." actions={<><RangePicker days={days} onChange={setDays} /><Select value={platform} onChange={(e) => setPlatform(e.target.value)} className="w-36" aria-label="Platform"><option value="">All platforms</option><option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option></Select><Button onClick={() => sync.mutate(undefined)} loading={sync.isPending}><RefreshCw /> Sync now</Button></>} />
+      <PageHeader title="Analytics" description={accountConn ? `${displayName(accountConn)} only. Numbers retrieved from the platform's official API.` : "Only numbers retrieved from the platforms' official APIs. Nothing here is estimated."} actions={<><RangePicker days={days} onChange={setDays} /><Select value={platform} onChange={(e) => { setPlatform(e.target.value); pickAccount(""); }} className="w-36" aria-label="Platform" disabled={!!account}><option value="">All platforms</option><option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option></Select><Select value={account} onChange={(e) => pickAccount(e.target.value)} className="w-48" aria-label="Account"><option value="">All accounts</option>{(connections ?? []).filter((c) => !platform || c.platform === platform).map((c) => <option key={c.id} value={c.id}>{PLATFORM_LABEL[c.platform] ?? c.platform}: {displayName(c)}</option>)}</Select><Button onClick={() => sync.mutate(undefined)} loading={sync.isPending}><RefreshCw /> Sync now</Button></>} />
       <Panel className="mb-5 grid grid-cols-2 lg:grid-cols-4 lg:divide-x divide-line-soft">
         <Stat label="Views" loading={overview.isLoading} value={fmtNum(o?.kpis.views.value)} delta={o?.kpis.views.value != null && o.kpis.views.previous ? (o.kpis.views.value - o.kpis.views.previous) / o.kpis.views.previous : null} hint={o?.kpis.views.source} />
         <Stat label="Audience" loading={overview.isLoading} value={fmtNum(o?.kpis.audience.value)} />
@@ -80,8 +94,8 @@ export default function AnalyticsPage() {
           {connections?.length ? (
             <ul className="divide-y divide-line-soft border-t border-line-soft">
               {connections.map((c) => (
-                <li key={c.id} className="px-5 py-3">
-                  <div className="flex items-center gap-2"><PlatformMark platform={c.platform} /><span className="flex-1 truncate text-[13.5px]">{c.accountName}</span><StatusBadge status={c.status} /></div>
+                <li key={c.id} className={`px-5 py-3 ${c.id === account ? "bg-ink-2" : ""}`}>
+                  <div className="flex items-center gap-2"><PlatformMark platform={c.platform} /><button type="button" onClick={() => pickAccount(c.id === account ? "" : c.id)} className="flex-1 truncate text-left text-[13.5px] hover:text-violet-soft" title="Show only this account">{displayName(c)}</button>{!countedInTotals(c.settings) && <Badge title="Excluded from All accounts totals in its account settings">Not in totals</Badge>}<StatusBadge status={c.status} /></div>
                   <div className="mt-1 flex items-center justify-between text-xs text-muted"><span>Synced {fmtRelative(c.lastSyncedAt)}</span><Button size="sm" variant="ghost" onClick={() => syncOne.mutate(c.id)} loading={syncOne.isPending && syncOne.variables === c.id}>Sync</Button></div>
                   {c.lastError && <p className="mt-1 text-xs text-danger">{c.lastError}</p>}
                 </li>

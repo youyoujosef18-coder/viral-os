@@ -1,3 +1,4 @@
+import type { AccountSettings } from "../account-settings";
 import {
   pgTable,
   pgEnum,
@@ -198,6 +199,8 @@ export const platformConnections = pgTable(
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
     lastError: text("last_error"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    /** Per-account settings: nickname, posting defaults, pause, analytics options (see src/lib/account-settings.ts). */
+    settings: jsonb("settings").$type<AccountSettings>().notNull().default({}),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
