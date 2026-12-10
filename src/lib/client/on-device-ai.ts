@@ -179,6 +179,14 @@ export async function removeDownloadedModel(model = readSettings().model) {
   emit({ phase: "idle", progress: 0, detail: "", model: readSettings().model });
 }
 
+/** Constrains JSON mode to an object or array, the shapes the server's prompts ask for. */
+const ANY_JSON_SCHEMA = JSON.stringify({ type: ["object", "array"] });
+
+function isGrammarError(err: unknown) {
+  const text = `${(err as { name?: string })?.name ?? ""} ${describeError(err)}`;
+  return /GrammarMatcherInitError|grammar/i.test(text);
+}
+
 // One prompt at a time: the model runs on a single GPU context.
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -193,15 +201,28 @@ export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; m
       // Keep prompt + answer inside the context window (≈3.5 characters per token).
       const promptTokens = Math.ceil((req.system.length + req.prompt.length) / 3.5);
       const maxTokens = Math.max(256, Math.min(req.maxTokens, CONTEXT_WINDOW - promptTokens - 64));
-      const res = await engine.chat.completions.create({
-        messages: [
-          { role: "system", content: req.system },
-          { role: "user", content: req.prompt },
-        ],
-        max_tokens: maxTokens,
-        temperature: 0.7,
-        ...(req.json ? { response_format: { type: "json_object" as const } } : {}),
-      });
+      const ask = (jsonMode: boolean) =>
+        engine.chat.completions.create({
+          messages: [
+            { role: "system", content: req.system },
+            { role: "user", content: req.prompt },
+          ],
+          max_tokens: maxTokens,
+          temperature: 0.7,
+          // web-llm's json_object mode needs a schema *string*: without one its grammar compiler gets
+          // `undefined` and fails with "Cannot pass non-string to std::string".
+          ...(jsonMode ? { response_format: { type: "json_object" as const, schema: ANY_JSON_SCHEMA } } : {}),
+        });
+      let res;
+      try {
+        res = await ask(req.json);
+      } catch (err) {
+        if (!req.json || !isGrammarError(err)) throw err;
+        // JSON mode couldn't start on this model: ask again without it. The prompt already asks for JSON,
+        // and the server's reader tolerates code fences and surrounding text.
+        console.warn("[on-device AI] JSON mode unavailable, retrying without it", err);
+        res = await ask(false);
+      }
       emit({ ...state, phase: "ready", detail: "On-device AI is ready." });
       return { text: res.choices[0]?.message?.content ?? "", model };
     } catch (err) {
