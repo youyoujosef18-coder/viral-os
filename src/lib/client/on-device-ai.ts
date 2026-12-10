@@ -17,7 +17,7 @@ const CONTEXT_WINDOW = 8192;
 const contextWindowFor = (model: string) => (model.includes("7B") ? 4096 : CONTEXT_WINDOW);
 const SETTINGS_KEY = "viralos.onDeviceAI";
 
-type Settings = { enabled: boolean; model: string };
+type Settings = { enabled: boolean; model: string; gpuCrashes?: number; disabledReason?: string };
 export type OnDeviceState = {
   phase: "idle" | "loading" | "generating" | "ready" | "error";
   progress: number; // 0..1 while loading
@@ -30,9 +30,9 @@ function readSettings(): Settings {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(SETTINGS_KEY) : null;
     const s = raw ? (JSON.parse(raw) as Partial<Settings>) : {};
     const model = ON_DEVICE_MODELS.some((m) => m.id === s.model) ? s.model! : DEFAULT_MODEL;
-    return { enabled: s.enabled !== false, model };
+    return { enabled: s.enabled !== false, model, gpuCrashes: s.gpuCrashes ?? 0, disabledReason: s.disabledReason };
   } catch {
-    return { enabled: true, model: DEFAULT_MODEL };
+    return { enabled: true, model: DEFAULT_MODEL, gpuCrashes: 0 };
   }
 }
 
@@ -42,6 +42,11 @@ export function getSettings(): Settings {
 
 export function saveSettings(next: Partial<Settings>) {
   const merged = { ...readSettings(), ...next };
+  // Turning it back on by hand starts over: the owner chose to try again.
+  if (next.enabled === true) {
+    merged.gpuCrashes = 0;
+    delete merged.disabledReason;
+  }
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
   } catch {
@@ -57,6 +62,7 @@ export function hasWebGPU() {
 }
 
 let gpuUsable: boolean | undefined;
+let gpuCrashedThisPage = false;
 export async function checkSupport(): Promise<{ ok: boolean; reason?: string }> {
   if (typeof navigator === "undefined" || !("gpu" in navigator)) return { ok: false, reason: "This browser has no WebGPU. Use Chrome or Edge on a computer." };
   try {
@@ -73,6 +79,8 @@ export async function checkSupport(): Promise<{ ok: boolean; reason?: string }> 
 export function onDeviceHeaders(): Record<string, string> {
   const s = readSettings();
   if (!s.enabled || !hasWebGPU()) return {};
+  // After a graphics crash the GPU stays unusable until the page reloads.
+  if (gpuCrashedThisPage) return {};
   return { "x-viral-browser-ai": "1", "x-viral-browser-ai-model": s.model };
 }
 
@@ -223,21 +231,34 @@ export function isOutOfGpuMemory(err: unknown) {
   return /device was lost|devicelost|device lost|out of memory|insufficient memory|already been disposed|allocation|mapasync|unmapped|aborterror|gpu ?device/i.test(`${(err as { name?: string })?.name ?? ""} ${describeError(err)}`);
 }
 
+export class OnDeviceGpuError extends Error {}
+
 export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; model: string }> {
   const run = async (): Promise<{ text: string; model: string }> => {
     try {
       return await runOnce(req);
     } catch (err) {
-      const current = loadedModel ?? readSettings().model;
-      const smaller = isOutOfGpuMemory(err) ? smallerModel(current) : null;
-      if (!smaller) throw err;
-      // Too big for this computer's graphics memory: drop to the next smaller model, remember it, retry.
-      const label = ON_DEVICE_MODELS.find((m) => m.id === smaller)?.label ?? smaller;
-      console.warn(`[on-device AI] ${current} ran out of graphics memory; switching to ${smaller}`);
+      if (!isOutOfGpuMemory(err)) throw err;
+      gpuCrashedThisPage = true;
+      // The graphics driver gave up (out of memory, or Windows reset the GPU). After that the GPU is
+      // unusable until the page reloads, so never retry here: retrying resets the GPU again.
+      const settings = readSettings();
+      const current = loadedModel ?? settings.model;
+      const crashes = (settings.gpuCrashes ?? 0) + 1;
+      const smaller = smallerModel(current);
       await unload();
-      saveSettings({ model: smaller });
-      emit({ phase: "loading", progress: 0, detail: `Your graphics card ran out of memory, so on-device AI is switching to the ${label} model (downloads once).`, model: smaller });
-      return run();
+      if (crashes >= 2 || !smaller) {
+        const reason = `This computer's graphics driver crashed while running on-device AI (${describeError(err).slice(0, 120)}), so it's turned off in this browser to protect your computer. Add a free Gemini or Groq key in the owner console instead, or turn it back on to try the smallest model.`;
+        saveSettings({ enabled: false, gpuCrashes: crashes, disabledReason: reason, ...(smaller ? { model: smaller } : {}) });
+        emit({ phase: "error", progress: 0, detail: reason, model: current });
+        throw new OnDeviceGpuError(reason);
+      }
+      const label = ON_DEVICE_MODELS.find((m) => m.id === smaller)?.label ?? smaller;
+      console.warn(`[on-device AI] graphics driver failed with ${current}; switching to ${smaller}`);
+      saveSettings({ model: smaller, gpuCrashes: crashes });
+      const msg = `Your graphics card couldn't run the ${ON_DEVICE_MODELS.find((m) => m.id === current)?.label ?? current} model. On-device AI switched to the ${label} model: reload the page and try again.`;
+      emit({ phase: "error", progress: 0, detail: msg, model: smaller });
+      throw new OnDeviceGpuError(msg);
     }
   };
   const next = queue.then(run, run);

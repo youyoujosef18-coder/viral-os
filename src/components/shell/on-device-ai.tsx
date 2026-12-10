@@ -100,6 +100,7 @@ export function OnDeviceAIPanel({ serverAI }: { serverAI: boolean }) {
             </Field>
             <div className="space-y-2">
               <p className="text-[13px] font-medium">Status</p>
+              {!settings.enabled && settings.disabledReason && <p className="rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-muted">{settings.disabledReason}</p>}
               <p className="text-[13px] text-muted">
                 {s.phase === "loading"
                   ? `Downloading… ${Math.round(s.progress * 100)}%`

@@ -214,7 +214,8 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
 
   if (!failures.length) throw new NotConfiguredError("AI provider", AI_SETUP);
   const rateLimited = failures.length === 1 && lastStatus === 429;
-  throw new ApiError(rateLimited ? 429 : 502, `AI provider error: ${failures.join(" | ")}`, "ai_provider_error");
+  if (rateLimited) throw new ApiError(429, `AI provider error: ${failures.join(" | ")}`, "ai_provider_error");
+  throw new ApiError(502, `No AI provider could answer. ${AI_SETUP} Details: ${failures.join(" | ")}`, "ai_provider_error");
 }
 
 /** Owner console check: a tiny request to every configured provider, reporting the exact result. */
