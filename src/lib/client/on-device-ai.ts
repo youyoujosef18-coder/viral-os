@@ -141,10 +141,10 @@ export function loadModel(): Promise<MLCEngineInterface> {
   enginePromise = (async () => {
     const support = await checkSupport();
     if (!support.ok) throw new Error(support.reason);
-    const { CreateWebWorkerMLCEngine } = await import("@mlc-ai/web-llm");
-    worker = new Worker(new URL("./on-device-ai.worker.ts", import.meta.url), { type: "module" });
-    const engine = await CreateWebWorkerMLCEngine(
-      worker,
+    // Runs on the page itself (WebGPU work is asynchronous, so the page stays usable). The web-worker engine
+    // failed every generation with "Object has already been disposed" and hid the stack trace.
+    const { CreateMLCEngine } = await import("@mlc-ai/web-llm");
+    const engine = await CreateMLCEngine(
       model,
       { initProgressCallback: (r) => emit({ phase: "loading", progress: r.progress, detail: r.text, model }) },
       { context_window_size: CONTEXT_WINDOW },
@@ -156,7 +156,7 @@ export function loadModel(): Promise<MLCEngineInterface> {
     loadedModel = null;
     worker?.terminate();
     worker = null;
-    console.error("[on-device AI] model failed to load", err);
+    console.error("[on-device AI] model failed to load", err, (err as Error)?.stack);
     emit({ phase: "error", progress: 0, detail: describeError(err), model });
     throw err;
   });
@@ -212,7 +212,7 @@ export function generateOnDevice(req: OnDevicePrompt): Promise<{ text: string; m
       emit({ ...state, phase: "ready", detail: "On-device AI is ready." });
       return { text: res.choices[0]?.message?.content ?? "", model };
     } catch (err) {
-      console.error("[on-device AI] generation failed", err);
+      console.error("[on-device AI] generation failed", err, (err as Error)?.stack);
       // A failed run can leave the GPU context unusable (lost device, out of memory): start fresh next time.
       void unload();
       emit({ phase: "error", progress: 0, detail: describeError(err), model });
