@@ -23,6 +23,7 @@ type Integrations = {
   aiProvider: string | null;
   aiModel: string | null;
   aiProviders?: string[];
+  aiBroken?: { name: string; model: string; reason: string }[];
   onDeviceAI?: boolean;
   ffmpeg: boolean;
   platforms: { platform: string; name: string; configured: boolean; redirectUri: string; setup: string }[];
@@ -199,7 +200,12 @@ function IntegrationsTab() {
             <li key={name} className="grid gap-2 px-5 py-4 md:grid-cols-[24px_220px_1fr]">
               {ok ? <CheckCircle2 className="size-5 text-success" aria-label="Configured" /> : <CircleDashed className="size-5 text-warning" aria-label="Not configured" />}
               <div><p className="text-[13.5px] font-medium">{name}</p><p className="text-xs text-muted">{what}</p></div>
-              <p className="text-[13px] text-muted">{ok ? "Configured." : how}</p>
+              <div className="text-[13px] text-muted">
+                <p>{ok ? "Configured." : how}</p>
+                {name === "AI provider" && !!integ.data.aiBroken?.length && (
+                  <ul className="mt-1 space-y-0.5 text-xs text-warning">{integ.data.aiBroken.map((b) => <li key={b.name}>{b.name} is not working: {b.reason}</li>)}</ul>
+                )}
+              </div>
             </li>
           ))}
         </ul>

@@ -171,9 +171,22 @@ export async function getWorkingAIProviders() {
   };
 }
 
+/** "401 Incorrect API key…": the status once, and the provider's own message instead of a JSON dump. */
 function describeProviderError(err: unknown) {
   const status = (err as { status?: number }).status;
-  return `${status ? `${status} ` : ""}${(err as Error).message}`.slice(0, 300);
+  let msg = `${(err as Error)?.message ?? err}`;
+  if (status && msg.startsWith(`${status} `)) msg = msg.slice(String(status).length + 1);
+  const json = msg.indexOf("{");
+  if (json !== -1) {
+    try {
+      const parsed = JSON.parse(msg.slice(json)) as { error?: { message?: string } | string; message?: string };
+      const inner = typeof parsed.error === "string" ? parsed.error : parsed.error?.message ?? parsed.message;
+      if (inner) msg = inner;
+    } catch {
+      // not JSON after all: keep the text
+    }
+  }
+  return `${status ? `${status} ` : ""}${msg}`.slice(0, 300);
 }
 
 /**
