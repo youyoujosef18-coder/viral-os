@@ -45,7 +45,7 @@ export default function AutomationPage() {
 
   return (
     <div>
-      <PageHeader title="Automation Workflows" description="Chain steps that run on a schedule or when something happens: a post publishes or fails, or a trend matches your watchlist. Scheduled runs need the background worker." actions={<Button variant="primary" onClick={() => setEditing({ name: "", trigger: { type: "manual" }, steps: [{ type: "notify", title: "" }], enabled: true })}><Plus /> New automation</Button>} />
+      <PageHeader title="Automation Workflows" description="Chain steps that run on a schedule or when something happens: a post publishes or fails, or a trend matches your watchlist. Scheduled runs happen while VIRAL OS is open and from a daily backstop; run the background worker for exact timing." actions={<Button variant="primary" onClick={() => setEditing({ name: "", trigger: { type: "manual" }, steps: [{ type: "notify", title: "" }], enabled: true })}><Plus /> New automation</Button>} />
       {flows.isLoading ? <Panel><SkeletonRows /></Panel> : flows.error ? <Panel><ErrorState error={flows.error} /></Panel> : !flows.data?.length ? (
         <Panel>
           <EmptyState icon={Workflow} title="No automations yet" description="Start from a template or build your own." />

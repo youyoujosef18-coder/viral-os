@@ -170,7 +170,7 @@ function FileJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (id:
         {(errors.length > 0 || create.error) && <div role="alert" className="rounded-md border border-danger/30 bg-danger/5 p-3 text-[13px] text-danger"><ul className="list-disc pl-4">{(errors.length ? errors : [errorText(create.error)]).map((e) => <li key={e}>{e}</li>)}</ul></div>}
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" size="lg" onClick={submit} loading={create.isPending}><Scissors /> Find clips</Button>
-          {caps && !caps.queue && <p className="text-xs text-muted">Jobs run on the background worker (npm run worker). Without Redis it checks for new jobs every 30 seconds.</p>}
+          {caps && !caps.queue && <p className="text-xs text-muted">Rendering needs the background worker (npm run worker) with ffmpeg on a persistent host. Until one is running, new jobs wait in the queue.</p>}
         </div>
       </div>
     </Panel>
@@ -271,7 +271,7 @@ function YouTubeJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (
         {(errors.length > 0 || create.error) && <div role="alert" className="rounded-md border border-danger/30 bg-danger/5 p-3 text-[13px] text-danger"><ul className="list-disc pl-4">{(errors.length ? errors : [errorText(create.error)]).map((e) => <li key={e}>{e}</li>)}</ul></div>}
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" size="lg" onClick={submit} loading={create.isPending} disabled={!!caps && !canRead}><Scissors /> Find moments</Button>
-          {caps && !caps.queue && <p className="text-xs text-muted">Jobs run on the background worker (npm run worker). Without Redis it checks for new jobs every 30 seconds.</p>}
+          {caps && !caps.queue && <p className="text-xs text-muted">Rendering needs the background worker (npm run worker) with ffmpeg on a persistent host. Until one is running, new jobs wait in the queue.</p>}
         </div>
       </div>
     </Panel>
