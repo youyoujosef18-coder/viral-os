@@ -167,26 +167,30 @@ export async function getWorkingAIProviders() {
   const all = getAIProviders();
   return {
     working: all.filter((p) => !brokenReason(health, p.name)),
-    broken: all.filter((p) => brokenReason(health, p.name)).map((p) => ({ name: p.name, model: p.model, reason: brokenReason(health, p.name)! })),
+    broken: all.filter((p) => brokenReason(health, p.name)).map((p) => ({ name: p.name, model: p.model, reason: tidyProviderError(brokenReason(health, p.name)!) })),
   };
 }
 
 /** "401 Incorrect API key…": the status once, and the provider's own message instead of a JSON dump. */
 function describeProviderError(err: unknown) {
   const status = (err as { status?: number }).status;
-  let msg = `${(err as Error)?.message ?? err}`;
-  if (status && msg.startsWith(`${status} `)) msg = msg.slice(String(status).length + 1);
+  return tidyProviderError(`${status ? `${status} ` : ""}${(err as Error)?.message ?? err}`);
+}
+
+/** Also applied to reasons saved before this cleanup, e.g. `400 400 {"error":{"message":"…"}}` → `400 …`. */
+export function tidyProviderError(text: string) {
+  let msg = text.replace(/^(\d{3}) \1 /, "$1 ");
   const json = msg.indexOf("{");
   if (json !== -1) {
     try {
       const parsed = JSON.parse(msg.slice(json)) as { error?: { message?: string } | string; message?: string };
       const inner = typeof parsed.error === "string" ? parsed.error : parsed.error?.message ?? parsed.message;
-      if (inner) msg = inner;
+      if (inner) msg = `${msg.slice(0, json)}${inner}`;
     } catch {
       // not JSON after all: keep the text
     }
   }
-  return `${status ? `${status} ` : ""}${msg}`.slice(0, 300);
+  return msg.slice(0, 300);
 }
 
 /**
