@@ -2,7 +2,7 @@ import { and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { schema, serviceDb } from "../db/client";
 import { logger } from "../logger";
 import { autoSyncOn } from "../account-settings";
-import { findDueTargets, processTarget } from "./publishing";
+import { findDueTargets, processModeFor, processTarget } from "./publishing";
 import { dispatchScheduledWorkflows } from "./automation";
 import { syncConnection } from "./analytics";
 import { runDueTeamTasks } from "./team";
@@ -52,7 +52,7 @@ export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<Upk
   await step("publishing", async () => {
     for (const t of await findDueTargets(10, opts.onlyUserId)) {
       if (left() <= 0) break;
-      const res = await processTarget(t.id, t.status === "processing" ? "poll" : "publish");
+      const res = await processTarget(t.id, processModeFor(t));
       if (res.outcome !== "skipped") result.posts++;
     }
   });
@@ -113,7 +113,7 @@ export async function kickPublishing(): Promise<void> {
     const started = Date.now();
     for (const t of await findDueTargets(5)) {
       if (Date.now() - started > BUDGET_MS) break;
-      await processTarget(t.id, t.status === "processing" ? "poll" : "publish");
+      await processTarget(t.id, processModeFor(t));
     }
   } catch (err) {
     logger.error("kickPublishing failed", { err: (err as Error).message });

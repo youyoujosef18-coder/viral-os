@@ -323,7 +323,7 @@ function PostDetailDialog({ id, onClose, onEdit }: { id: string; onClose: () => 
                 <div className="flex flex-wrap items-center gap-3">
                   <PlatformMark platform={t.platform} />
                   <span className="text-[13.5px] font-medium">{PLATFORM_LABEL[t.platform]}</span>
-                  <StatusBadge status={t.status} />
+                  {t.lastErrorCode === "tiktok_inbox" && t.status === "requires_user_action" ? <Badge tone="violet">Waiting in your TikTok inbox</Badge> : <StatusBadge status={t.status} />}
                   {t.attempts > 0 && <span className="text-xs text-faint">{t.attempts} attempt{t.attempts > 1 ? "s" : ""}</span>}
                   <span className="ml-auto flex gap-1">
                     {t.publicationUrl && <a href={t.publicationUrl} target="_blank" rel="noreferrer"><Button size="sm" variant="ghost"><ExternalLink /> View post</Button></a>}

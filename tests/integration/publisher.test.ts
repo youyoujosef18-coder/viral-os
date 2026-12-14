@@ -272,7 +272,7 @@ describe("TikTok inbox drafts in the publishing queue", () => {
   it("marks the post as waiting for the creator, and Retry later confirms it", async () => {
     const { setAdapterForTests } = await import("@/lib/providers/platforms");
     const { scriptedAdapter } = await import("../helpers");
-    const { createPost, queuePost, processTarget, retryTarget, getPostDetail } = await import("@/lib/services/publishing");
+    const { createPost, queuePost, processTarget, getPostDetail } = await import("@/lib/services/publishing");
     const { user, tt, video } = await setup();
     const post = await createPost(user.id, { title: "Inbox", baseCaption: "c", mediaAssetId: video.id, targets: [{ connectionId: tt.id, caption: "c", hashtags: [], privacy: "SELF_ONLY" }] });
     const adapter = scriptedAdapter("tiktok", [
@@ -286,8 +286,14 @@ describe("TikTok inbox drafts in the publishing queue", () => {
       await processTarget(d.targets[0].id);
       d = await getPostDetail(user.id, post.id);
       expect(d.targets[0]).toMatchObject({ status: "requires_user_action", lastErrorCode: "tiktok_inbox" });
-      await retryTarget(user.id, d.targets[0].id);
-      await processTarget(d.targets[0].id);
+      // It keeps being checked in the background: due again in 20 minutes.
+      const { findDueTargets, processModeFor } = await import("@/lib/services/publishing");
+      expect(d.targets[0].nextAttemptAt!.getTime()).toBeGreaterThan(Date.now() + 19 * 60_000);
+      expect((await findDueTargets(50, user.id)).map((x) => x.id)).not.toContain(d.targets[0].id);
+      await serviceDb().update(schema.postTargets).set({ nextAttemptAt: new Date(Date.now() - 1000) }).where(eq(schema.postTargets.id, d.targets[0].id));
+      const due = (await findDueTargets(50, user.id)).find((x) => x.id === d.targets[0].id)!;
+      expect(processModeFor(due)).toBe("poll");
+      await processTarget(due.id, processModeFor(due));
       d = await getPostDetail(user.id, post.id);
       expect(d.targets[0].status).toBe("published");
     } finally {

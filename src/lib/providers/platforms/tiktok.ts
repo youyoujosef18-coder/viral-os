@@ -126,7 +126,7 @@ async function pollStatus(input: PublishInput, publishId: string): Promise<Publi
 
 export const TIKTOK_INBOX_CODE = "tiktok_inbox";
 const TIKTOK_INBOX_MESSAGE =
-  "Sent to your TikTok inbox as a draft. Open the TikTok app, tap the notification, paste the caption and post it (you choose who can see it there). Until TikTok approves this app, it can't post straight to a public account; drafts are the way around that. Press \"Check again\" here after posting.";
+  "Sent to your TikTok inbox as a draft. Open the TikTok app, tap the notification, paste the caption and post it (you choose who can see it there). Until TikTok approves this app, it can't post straight to a public account; drafts are the way around that. VIRAL OS checks every 20 minutes and marks it Published once you've posted it (or press \"Check again\").";
 
 /** How a TikTok post is delivered: straight to the profile, as an inbox draft, or straight with the draft as fallback. */
 type TikTokMode = "direct" | "inbox" | "auto";

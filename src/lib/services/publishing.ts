@@ -20,6 +20,16 @@ type Target = typeof schema.postTargets.$inferSelect;
 type Status = Target["status"];
 
 export const MAX_ATTEMPTS = 5;
+/** Drafts waiting in the user's app (e.g. TikTok inbox) are checked this often, for this long. */
+const USER_CHECK_MS = 20 * 60_000;
+const USER_WAIT_MS = 3 * 24 * 3600_000;
+/** Codes of "finish it in the platform's app" waits that are checked in the background. */
+const WAITING_CODES = ["tiktok_inbox"];
+
+/** Whether a due target is uploaded ("publish") or checked ("poll"). */
+export function processModeFor(t: { status: string }): "publish" | "poll" {
+  return t.status === "processing" || t.status === "requires_user_action" ? "poll" : "publish";
+}
 const STALE_LOCK_MINUTES = 15;
 
 /** Exponential backoff with jitter: 30s, 60s, 120s ... capped at 1h, randomized to 50–100%. */
@@ -371,7 +381,7 @@ async function claim(targetId: string, mode: "publish" | "poll"): Promise<Target
   const where =
     mode === "publish"
       ? sql`${schema.postTargets.id} = ${targetId} and ((${schema.postTargets.status} in ('queued','scheduled') and ${due}) or (${schema.postTargets.status} = 'uploading' and ${schema.postTargets.lockedAt} < ${stale}))`
-      : sql`${schema.postTargets.id} = ${targetId} and ${schema.postTargets.status} = 'processing' and ${due} and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})`;
+      : sql`${schema.postTargets.id} = ${targetId} and (${schema.postTargets.status} = 'processing' or (${schema.postTargets.status} = 'requires_user_action' and ${schema.postTargets.lastErrorCode} in ${sql.raw(`('${WAITING_CODES.join("','")}')`)} and ${schema.postTargets.nextAttemptAt} is not null)) and ${due} and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})`;
   const rows = await db
     .update(schema.postTargets)
     .set(
@@ -443,15 +453,22 @@ async function applyOutcome(t: Target, outcome: PublishOutcome, postTitle: strin
     return { outcome: "processing", detail: outcome.message };
   }
   if (outcome.state === "needs_user") {
-    // The platform has the media; the user finishes posting in its app. "Retry" later checks whether they did.
+    // The platform has the media; the user finishes posting in its app. We keep checking in the background
+    // (every 20 minutes for 3 days) so the post turns Published by itself once they post it; "Check again" checks now.
+    const already = t.status === "requires_user_action" && t.lastErrorCode === outcome.code;
+    const since = Number((t.providerUploadRef as { waitingSince?: number } | null)?.waitingSince) || Date.now();
+    const ref = { ...outcome.uploadRef, waitingSince: since };
+    const next = Date.now() - since < USER_WAIT_MS ? new Date(Date.now() + USER_CHECK_MS) : null;
     await db
       .update(schema.postTargets)
-      .set({ status: "requires_user_action", providerUploadRef: outcome.uploadRef, lockedAt: null, lastError: outcome.message, lastErrorCode: outcome.code, updatedAt: new Date() })
+      .set({ status: "requires_user_action", providerUploadRef: ref, nextAttemptAt: next, lockedAt: null, lastError: outcome.message, lastErrorCode: outcome.code, updatedAt: new Date() })
       .where(eq(schema.postTargets.id, t.id));
-    await recordEvent(t, "requires_user_action", outcome.message, { code: outcome.code });
-    await refreshPostStatus(t.postId);
-    const name = getAdapter(t.platform as Platform).displayName;
-    await notify(t.userId, { type: "info", title: `Finish posting in ${name}`, body: `"${postTitle}": ${outcome.message}`, link: `/publishing?post=${t.postId}` });
+    if (!already) {
+      await recordEvent(t, "requires_user_action", outcome.message, { code: outcome.code });
+      await refreshPostStatus(t.postId);
+      const name = getAdapter(t.platform as Platform).displayName;
+      await notify(t.userId, { type: "info", title: `Finish posting in ${name}`, body: `"${postTitle}": ${outcome.message}`, link: `/publishing?post=${t.postId}` });
+    }
     return { outcome: "processing", detail: outcome.message };
   }
   // Only reached when the platform API confirmed publication.
@@ -505,7 +522,8 @@ export async function findDueTargets(limit = 50, onlyUserId?: string) {
   const stale = sql`now() - (${STALE_LOCK_MINUTES} || ' minutes')::interval`;
   const due = sql`((${schema.postTargets.status} in ('queued','scheduled') and coalesce(${schema.postTargets.nextAttemptAt}, ${schema.postTargets.scheduledAt}, now()) <= now())
         or (${schema.postTargets.status} = 'uploading' and ${schema.postTargets.lockedAt} < ${stale})
-        or (${schema.postTargets.status} = 'processing' and coalesce(${schema.postTargets.nextAttemptAt}, now()) <= now() and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})))`;
+        or (${schema.postTargets.status} = 'processing' and coalesce(${schema.postTargets.nextAttemptAt}, now()) <= now() and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale}))
+        or (${schema.postTargets.status} = 'requires_user_action' and ${schema.postTargets.lastErrorCode} in ${sql.raw(`('${WAITING_CODES.join("','")}')`)} and ${schema.postTargets.nextAttemptAt} <= now() and (${schema.postTargets.lockedAt} is null or ${schema.postTargets.lockedAt} < ${stale})))`;
   return db
     .select({ id: schema.postTargets.id, status: schema.postTargets.status })
     .from(schema.postTargets)

@@ -10,7 +10,7 @@ import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { QUEUE_NAMES, getQueue, type AutomationJob, type ClipQueueJob, type PublishJob, type SyncJob } from "../lib/queue/queues";
 import { reconcileClips, renderClipRow, runClipJob } from "../lib/services/clipping";
 import { redisConnectionOptions, getRedis, closeRedis } from "../lib/queue/redis";
-import { findDueTargets, processTarget } from "../lib/services/publishing";
+import { findDueTargets, processModeFor, processTarget } from "../lib/services/publishing";
 import { dispatchScheduledWorkflows, executeWorkflowRun } from "../lib/services/automation";
 import { syncConnection } from "../lib/services/analytics";
 import { refreshTrends } from "../lib/services/trends";
@@ -60,7 +60,7 @@ async function upkeep() {
 export async function reconcile() {
   const due = await findDueTargets(25);
   for (const t of due) {
-    const res = await processTarget(t.id, t.status === "processing" ? "poll" : "publish");
+    const res = await processTarget(t.id, processModeFor(t));
     logger.info("reconcile: processed target", { targetId: t.id, outcome: res.outcome });
   }
   const started = await dispatchScheduledWorkflows();

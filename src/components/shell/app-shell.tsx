@@ -186,6 +186,40 @@ function Notifications() {
     if (n.link) router.push(n.link);
   };
   const dot: Record<string, string> = { success: "bg-success", error: "bg-danger", warning: "bg-warning", info: "bg-cyan" };
+
+  // New notifications pop up as a toast (and as a desktop alert when allowed), so they're seen without opening the bell.
+  const seen = React.useRef<Set<string> | null>(null);
+  const [desktop, setDesktop] = React.useState<NotificationPermission | "unsupported">(() => (typeof window !== "undefined" && "Notification" in window ? window.Notification.permission : "unsupported"));
+  React.useEffect(() => {
+    if (!data) return;
+    if (!seen.current) {
+      seen.current = new Set(data.items.map((n) => n.id));
+      return;
+    }
+    const fresh = data.items.filter((n) => !seen.current!.has(n.id) && !n.readAt);
+    for (const n of fresh.slice(0, 3).reverse()) {
+      const show = n.type === "error" ? toast.error : n.type === "success" ? toast.success : n.type === "warning" ? toast.warning : toast.info;
+      show(n.title, { description: n.body ?? undefined, duration: 10_000, action: n.link ? { label: "Open", onClick: () => open(n) } : undefined });
+      if (desktop === "granted" && document.visibilityState !== "visible") {
+        try {
+          const d = new window.Notification(n.title, { body: n.body ?? undefined, tag: n.id });
+          d.onclick = () => {
+            window.focus();
+            void open(n);
+          };
+        } catch {
+          // some browsers only allow notifications from a service worker
+        }
+      }
+    }
+    for (const n of data.items) seen.current.add(n.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  const askDesktop = async () => {
+    if (!("Notification" in window)) return;
+    setDesktop(await window.Notification.requestPermission());
+  };
+
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -195,14 +229,19 @@ function Notifications() {
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} className="z-50 w-[22rem] rounded-lg border border-line bg-panel shadow-2xl">
+        <Popover.Content align="end" sideOffset={8} collisionPadding={8} className="z-50 flex max-h-[min(32rem,calc(100dvh-5rem))] w-[min(24rem,calc(100vw-1rem))] flex-col rounded-lg border border-line bg-panel shadow-2xl">
           <div className="flex items-center justify-between border-b border-line-soft px-4 py-3">
             <p className="text-sm font-semibold">Notifications</p>
             <Button variant="ghost" size="sm" onClick={markAll} disabled={!data?.unread}>
               <CheckCheck /> Mark all read
             </Button>
           </div>
-          <ul className="max-h-96 overflow-y-auto">
+          {desktop === "default" && (
+            <button onClick={askDesktop} className="border-b border-line-soft px-4 py-2 text-left text-xs text-violet-soft hover:bg-raised/60">
+              Turn on desktop alerts, so you see these even when VIRAL OS is in the background
+            </button>
+          )}
+          <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {!data?.items.length && <li className="px-4 py-8 text-center text-[13px] text-muted">You&apos;re all caught up. Publishing results, trend alerts and automation failures show up here.</li>}
             {data?.items.map((n) => (
               <li key={n.id}>
@@ -210,7 +249,7 @@ function Notifications() {
                   <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", n.readAt ? "bg-line" : dot[n.type] ?? "bg-cyan")} />
                   <span className="min-w-0">
                     <span className="block text-[13px] font-medium">{n.title}</span>
-                    {n.body && <span className="mt-0.5 line-clamp-2 block text-xs text-muted">{n.body}</span>}
+                    {n.body && <span className="mt-0.5 line-clamp-3 text-xs text-muted">{n.body}</span>}
                     <span className="mt-1 block text-[11px] text-faint">{fmtRelative(n.createdAt)}</span>
                   </span>
                 </button>
