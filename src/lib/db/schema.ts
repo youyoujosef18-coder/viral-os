@@ -112,6 +112,23 @@ export const publisherMessages = pgTable(
   (t) => [index("publisher_messages_user_idx").on(t.userId, t.createdAt)],
 );
 
+/** The Clip Studio chat: commands to the Clip Producer and the plans it proposed. */
+export const clipMessages = pgTable(
+  "clip_messages",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    content: text("content").notNull(),
+    plan: jsonb("plan").$type<unknown[]>(),
+    planStatus: text("plan_status").$type<"proposed" | "done" | "dismissed" | "partial">(),
+    result: jsonb("result").$type<unknown[]>(),
+    provider: text("provider"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("clip_messages_user_idx").on(t.userId, t.createdAt)],
+);
+
 /** A bulk plan from the Publishing Manager (up to 1,000 posts), carried out a batch at a time. */
 export const publisherJobs = pgTable(
   "publisher_jobs",

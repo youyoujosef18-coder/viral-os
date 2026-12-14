@@ -104,6 +104,15 @@ export const TEAM_TEMPLATES: TeamTemplate[] = [
     schedule: "weekly",
     minScore: 7,
   },
+  {
+    name: "Clip Producer",
+    role: "clipper",
+    instructions: "You run Clip Studio for the creator: you turn long videos into short vertical clips, polish their titles, hooks and captions, get them rendered and hand the best ones to the Publishing Center. You never run anything without the creator's approval. In the Clip Studio chat you turn their commands into plans they approve.",
+    task: "Review Clip Studio: which clip jobs finished, failed or are still running; which rendered clips are the strongest (by score) and ready to post; and which clips failed to render. End with 3 concrete next steps (for example which clips to post first, which to re-trim, or which video to clip next).",
+    criteria: "Covers every clip job in the data with its status (or says there are none); names the strongest ready clips with their scores; lists failed jobs or renders; 3 concrete next steps; uses only the data given.",
+    schedule: "weekly",
+    minScore: 7,
+  },
 ];
 
 const reviewSchema = z.object({
@@ -166,6 +175,26 @@ export async function buildTeamContext(userId: string): Promise<string> {
     queue.length
       ? `Publishing queue:\n${queue.map((q) => `- [${q.platform}] "${q.title}": ${q.status}${q.scheduledAt ? ` for ${q.scheduledAt.toISOString().slice(0, 16).replace("T", " ")} UTC` : ""}${q.lastError ? ` (${q.lastError.slice(0, 100)})` : ""}`).join("\n")}`
       : "Publishing queue: nothing scheduled or pending.",
+  );
+  // Clip Studio: recent clip jobs and the clips that are ready to post.
+  const clipJobs = await withUser(userId, (tx) =>
+    tx.select({ id: schema.clipJobs.id, status: schema.clipJobs.status, error: schema.clipJobs.error, source: schema.clipJobs.source, sourceType: schema.clipJobs.sourceType }).from(schema.clipJobs).orderBy(desc(schema.clipJobs.createdAt)).limit(10),
+  );
+  const clipRows = clipJobs.length
+    ? await withUser(userId, (tx) =>
+        tx.select({ jobId: schema.clips.jobId, title: schema.clips.title, status: schema.clips.status, start: schema.clips.startSec, end: schema.clips.endSec, score: schema.clips.computedScore }).from(schema.clips).where(inArray(schema.clips.jobId, clipJobs.map((j) => j.id))).limit(60),
+      )
+    : [];
+  lines.push(
+    clipJobs.length
+      ? `Clip Studio (newest jobs first):\n${clipJobs
+          .map((j) => {
+            const cs = clipRows.filter((c) => c.jobId === j.id);
+            const name = j.sourceType === "youtube" ? `YouTube "${String((j.source as { title?: string } | null)?.title ?? "video")}"` : "file";
+            return `- job (${name}): ${j.status}${j.error ? ` (${j.error.slice(0, 80)})` : ""}; ${cs.length} clips: ${cs.map((c) => `"${c.title}" ${c.status} ${Math.round(c.end - c.start)}s score ${Math.round(c.score)}`).join("; ") || "none yet"}`;
+          })
+          .join("\n")}`
+      : "Clip Studio: no clip jobs yet.",
   );
   return lines.join("\n");
 }

@@ -11,6 +11,7 @@ import { useAction, useApiQuery } from "@/lib/client/hooks";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, HelpTip, Input, PageHeader, Panel, PanelHeader, Select, SignalMeter, SkeletonRows, SourceTag, Switch, Textarea, Tooltip } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/ui/domain";
 import { MediaPicker } from "@/components/ui/media-picker";
+import { ClipChat } from "@/components/clips/clip-chat";
 import { cn, fmtDate, fmtRelative } from "@/lib/client/utils";
 
 type Capabilities = { transcription: boolean; ai: boolean; ffmpeg: boolean; queue: boolean; youtube: { apiKey: boolean; channels: { id: string; name: string | null; captions: boolean }[]; captionScopeRequested: boolean } };
@@ -61,6 +62,7 @@ export default function ClipsPage() {
       {caps && !caps.ffmpeg && (
         <Panel className="mb-4 flex gap-3 border-warning/30 bg-warning/5 p-4 text-[13px]"><AlertTriangle className="size-5 shrink-0 text-warning" /><p className="text-muted">ffmpeg isn&apos;t installed on this server, so clipping can&apos;t run here. The worker image (Dockerfile.worker) includes it; clip jobs run on the worker.</p></Panel>
       )}
+      <ClipChat onOpenJob={(id) => select(id)} />
       <div className="grid gap-5 xl:grid-cols-[300px_1fr]">
         <Panel as="div" className="h-fit p-2">
           <p className="px-3 pb-1 pt-2 text-[12px] font-medium text-faint">Clip jobs</p>
