@@ -1,4 +1,4 @@
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, inArray, lte } from "drizzle-orm";
 import { z } from "zod";
 import { schema, serviceDb, withUser } from "../db/client";
 import { generatePlain, generateStructured, getWorkingAIProviders } from "../providers/ai";
@@ -95,6 +95,15 @@ export const TEAM_TEMPLATES: TeamTemplate[] = [
     schedule: "weekly",
     minScore: 7,
   },
+  {
+    name: "Publishing Manager",
+    role: "publisher",
+    instructions: "You run the creator's publishing schedule across their connected accounts. You keep the queue full and spread out, catch failed or stuck posts, and never schedule anything without the creator's approval. In the Publishing Center chat you turn their commands into plans they approve.",
+    task: "Review the publishing queue for the next 7 days: what is scheduled, on which account and when; days or accounts with nothing planned; and anything failed or waiting for action. End with 3 concrete next steps (for example which upcoming idea or script to schedule, and when).",
+    criteria: "Lists every scheduled post in the data with account and time (or says there are none); names the gaps by day and account; covers failed or stuck posts; 3 concrete next steps; uses only the data given.",
+    schedule: "weekly",
+    minScore: 7,
+  },
 ];
 
 const reviewSchema = z.object({
@@ -143,6 +152,21 @@ export async function buildTeamContext(userId: string): Promise<string> {
   if (ideas.length) lines.push(`Recent ideas:\n${ideas.map((i) => `- ${i.title}${i.format ? ` (${i.format})` : ""}`).join("\n")}`);
   const scripts = await withUser(userId, (tx) => tx.select({ title: schema.scripts.title, platform: schema.scripts.platform }).from(schema.scripts).orderBy(desc(schema.scripts.updatedAt)).limit(5));
   if (scripts.length) lines.push(`Recent scripts:\n${scripts.map((s) => `- [${s.platform}] ${s.title}`).join("\n")}`);
+  // The publishing queue: what's scheduled, and what failed or needs attention.
+  const queue = await withUser(userId, (tx) =>
+    tx
+      .select({ title: schema.posts.title, status: schema.postTargets.status, platform: schema.postTargets.platform, scheduledAt: schema.postTargets.scheduledAt, lastError: schema.postTargets.lastError })
+      .from(schema.postTargets)
+      .innerJoin(schema.posts, eq(schema.posts.id, schema.postTargets.postId))
+      .where(inArray(schema.postTargets.status, ["scheduled", "queued", "failed", "requires_user_action", "platform_approval_required"]))
+      .orderBy(schema.postTargets.scheduledAt)
+      .limit(30),
+  );
+  lines.push(
+    queue.length
+      ? `Publishing queue:\n${queue.map((q) => `- [${q.platform}] "${q.title}": ${q.status}${q.scheduledAt ? ` for ${q.scheduledAt.toISOString().slice(0, 16).replace("T", " ")} UTC` : ""}${q.lastError ? ` (${q.lastError.slice(0, 100)})` : ""}`).join("\n")}`
+      : "Publishing queue: nothing scheduled or pending.",
+  );
   return lines.join("\n");
 }
 

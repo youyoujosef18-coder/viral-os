@@ -31,6 +31,7 @@ const SHEETS: Record<string, string> = {
   "Repurposing Editor": "editor",
   "Analytics Analyst": "analyst",
   "Growth Engineer": "growth",
+  "Publishing Manager": "publisher",
 };
 const CYCLE = ["strategist", "trends", "writer", "hooks", "seo", "editor", "analyst", "growth"];
 const FURNITURE = ["DESK_FRONT", "PC_BACK", "WOODEN_CHAIR_FRONT", "WHITEBOARD", "CLOCK", "SMALL_PAINTING", "HANGING_PLANT", "DOUBLE_BOOKSHELF", "LARGE_PLANT", "PLANT", "COFFEE", "COFFEE_TABLE", "SOFA_FRONT", "BIN", "BOOKSHELF"];

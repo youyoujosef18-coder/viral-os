@@ -95,6 +95,23 @@ export const appSettings = pgTable("app_settings", {
  * Answers produced by the on-device (in-browser) AI model, waiting to be picked up when the browser
  * repeats the request that asked for them. Keyed by a hash of the prompt; kept for an hour.
  */
+/** The Publishing Manager chat: the user's commands, the agent's replies and the plans it proposed. */
+export const publisherMessages = pgTable(
+  "publisher_messages",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    content: text("content").notNull(),
+    plan: jsonb("plan").$type<unknown[]>(),
+    planStatus: text("plan_status").$type<"proposed" | "done" | "dismissed" | "partial">(),
+    result: jsonb("result").$type<unknown[]>(),
+    provider: text("provider"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("publisher_messages_user_idx").on(t.userId, t.createdAt)],
+);
+
 /** A computer the user connected to answer AI prompts with their own tools (Claude Code, Ollama). */
 export const aiRunners = pgTable(
   "ai_runners",

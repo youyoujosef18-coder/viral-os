@@ -15,6 +15,7 @@ import { MediaPicker } from "@/components/ui/media-picker";
 import { CaptionEditor } from "@/components/ui/caption-editor";
 import { cn, fmtDate, fmtRelative, statusLabel, PLATFORM_LABEL } from "@/lib/client/utils";
 import { displayName, isPaused, withFooter } from "@/lib/account-settings";
+import { PublisherChat } from "@/components/publishing/publisher-chat";
 
 type Target = { id: string; postId: string; connectionId: string | null; platform: string; title: string | null; caption: string; hashtags: string[]; privacy: string; options: Record<string, unknown>; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; attempts: number; nextAttemptAt: string | null; providerPostId: string | null; publicationUrl: string | null; publishedAt: string | null; lastError: string | null; lastErrorCode: string | null; idempotencyKey: string };
 type Post = { id: string; title: string; baseCaption: string; projectId: string | null; mediaAssetId: string | null; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; timezone: string; updatedAt: string; createdAt: string; targets: Target[] };
@@ -61,6 +62,7 @@ export default function PublishingPage() {
           );
         })}
       </div>
+      <PublisherChat onOpenPost={(id) => setDetailId(id)} />
       <Panel className="pt-4">
         {posts.isLoading ? <SkeletonRows /> : posts.error ? <ErrorState error={posts.error} onRetry={() => posts.refetch()} /> : (
           <DataTable rows={rows} columns={cols} rowKey={(p) => p.id} searchable={(p) => `${p.title} ${p.baseCaption}`} onRowClick={(p) => setDetailId(p.id)} initialSort={{ key: "when", dir: "desc" }} empty={<EmptyState icon={Send} title={statusFilter ? `No ${statusLabel(statusFilter).toLowerCase()} posts` : "No posts yet"} description="Create a post, attach a video or image, choose your connected accounts and publish or schedule." action={<Button variant="primary" onClick={() => setComposer("new")}>New post</Button>} />} />
