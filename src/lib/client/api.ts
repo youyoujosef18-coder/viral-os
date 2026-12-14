@@ -36,8 +36,15 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
       window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
     }
     const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
-    if (res.ok) return data as T;
+    let data: { error?: { message?: string; code?: string; details?: unknown } } | null = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      // Not JSON: the hosting platform answered instead of the app (usually a timeout).
+      if (res.ok) throw new ClientApiError(502, "The server sent an unreadable answer. Try again.", "bad_response");
+      throw new ClientApiError(res.status, res.status === 504 ? "This took longer than the server allows. Try again; if it keeps happening, the AI provider is too slow right now." : `The server had a problem (${res.status}). Try again.`, "server_error");
+    }
+    if (res.ok) return data as unknown as T;
     const e = data?.error ?? {};
 
     // No paid AI provider could answer: write the answer with the on-device model, store it, repeat the request.

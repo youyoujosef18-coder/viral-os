@@ -22,6 +22,16 @@ export interface AIProvider {
   lastUsage?: { inputTokens: number | null; outputTokens: number | null } | null;
 }
 
+/** One provider call may take this long before the next provider is tried (the request itself has 300 s). */
+const PROVIDER_TIMEOUT_MS = 100_000;
+function withTimeout<T>(p: Promise<T>, ms: number, name: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`${name} didn't answer within ${Math.round(ms / 1000)} seconds`), { status: 504 })), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** Meter one model call for the owner console's usage overview. */
 async function meterCall(ai: AIProvider) {
   await recordUsage("ai_call", 1, { inputTokens: ai.lastUsage?.inputTokens ?? null, outputTokens: ai.lastUsage?.outputTokens ?? null, detail: { provider: ai.name, model: ai.model } });
@@ -204,7 +214,7 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
   let lastStatus: number | undefined;
   for (const ai of await orderByHealth(providers)) {
     try {
-      const text = await ai.generateText(p);
+      const text = await withTimeout(ai.generateText(p), PROVIDER_TIMEOUT_MS, ai.name);
       await meterCall(ai);
       await recordAIHealth(ai.name, true, { model: ai.model });
       if (failures.length) logger.warn("AI provider fallback used", { used: ai.name, failed: failures });

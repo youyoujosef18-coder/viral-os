@@ -214,7 +214,7 @@ Rules: use only the workspace data provided; never invent metrics, quotes or sou
 }
 
 /** Scheduled members whose time has come. Background runs need a server AI provider (no browser is open). */
-export async function runDueTeamTasks({ budgetMs }: { budgetMs: number }): Promise<number> {
+export async function runDueTeamTasks({ budgetMs, max = 3 }: { budgetMs: number; max?: number }): Promise<number> {
   // Background runs need a server provider that is actually working (no browser is open to help).
   if (budgetMs <= 0 || !(await getWorkingAIProviders()).working.length) return 0;
   const started = Date.now();
@@ -223,7 +223,7 @@ export async function runDueTeamTasks({ budgetMs }: { budgetMs: number }): Promi
     .select()
     .from(schema.agents)
     .where(and(eq(schema.agents.team, true), eq(schema.agents.enabled, true), lte(schema.agents.nextRunAt, new Date())))
-    .limit(3);
+    .limit(max);
   let ran = 0;
   for (const a of due) {
     if (Date.now() - started > budgetMs) break;

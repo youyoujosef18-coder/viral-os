@@ -80,7 +80,9 @@ export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<Upk
   });
 
   await step("team", async () => {
-    result.teamTasks = await runDueTeamTasks({ budgetMs: Math.max(0, left()) });
+    // A team task takes a minute or two (write, review, maybe a redo). Functions get 300 s, so start at
+    // most one, and only early in the run, so it can finish instead of being cut off halfway.
+    result.teamTasks = Date.now() - started < 60_000 ? await runDueTeamTasks({ budgetMs: 1, max: 1 }) : 0;
   });
 
   return result;

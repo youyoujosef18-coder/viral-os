@@ -302,7 +302,7 @@ export function PixelOffice({
 
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   return (
-    <div ref={wrapRef} className="relative w-full overflow-hidden rounded-md border border-line-soft bg-[#231f36]" style={{ aspectRatio: `${W} / ${H}` }}>
+    <div ref={wrapRef} className="relative w-full max-w-[640px] overflow-hidden rounded-md border border-line-soft bg-[#231f36] 2xl:max-w-[960px]" style={{ aspectRatio: `${W} / ${H}` }}>
       <canvas ref={canvasRef} width={W} height={H} className="absolute inset-0 size-full" style={{ imageRendering: "pixelated" }} aria-hidden />
       {members.map((m, i) => {
         const d = desks[i];

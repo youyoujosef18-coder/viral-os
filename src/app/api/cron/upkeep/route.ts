@@ -4,7 +4,7 @@ import { env } from "@/lib/env";
 import { loadConfigOverrides } from "@/lib/services/config";
 import { claimUpkeep, runUpkeep } from "@/lib/services/upkeep";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 /**
  * Daily backstop for background work (Vercel Cron, see vercel.json), for days when nobody opens the app.
