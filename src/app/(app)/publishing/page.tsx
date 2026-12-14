@@ -36,6 +36,15 @@ export default function PublishingPage() {
   const router = useRouter();
   const [composer, setComposer] = React.useState<Post | "new" | null>(params.get("new") ? "new" : null);
   const [detailId, setDetailId] = React.useState<string | null>(params.get("post"));
+  // Follow ?post= and ?new= when they change while this page is open (e.g. clicking a notification).
+  const postParam = params.get("post");
+  const newParam = params.get("new");
+  const [seenParams, setSeenParams] = React.useState({ post: postParam, new: newParam });
+  if (seenParams.post !== postParam || seenParams.new !== newParam) {
+    setSeenParams({ post: postParam, new: newParam });
+    if (postParam) setDetailId(postParam);
+    if (newParam) setComposer("new");
+  }
   const [statusFilter, setStatusFilter] = React.useState("");
   const posts = useApiQuery<Post[]>(["posts"], "/api/v1/posts?limit=500", { refetchInterval: 15_000 });
   const rows = (posts.data ?? []).filter((p) => !statusFilter || p.status === statusFilter);

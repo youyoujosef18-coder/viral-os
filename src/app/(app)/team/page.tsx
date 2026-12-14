@@ -46,6 +46,12 @@ function ScoreBadge({ score, approved }: { score: number | null; approved?: bool
 export default function TeamPage() {
   const params = useSearchParams();
   const [tab, setTab] = React.useState(params.get("tab") === "results" ? "results" : "team");
+  const tabParam = params.get("tab");
+  const [seenTab, setSeenTab] = React.useState(tabParam);
+  if (seenTab !== tabParam) {
+    setSeenTab(tabParam);
+    setTab(tabParam === "results" ? "results" : "team");
+  }
   const data = useApiQuery<TeamData>(["team"], "/api/v1/team");
   const [editing, setEditing] = React.useState<Member | null>(null);
   const [openMember, setOpenMember] = React.useState<Member | null>(null);

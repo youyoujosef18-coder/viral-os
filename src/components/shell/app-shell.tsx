@@ -180,10 +180,16 @@ function Notifications() {
     await api.post("/api/v1/notifications/read", {});
     qc.invalidateQueries({ queryKey: ["notifications"] });
   };
+  const [panelOpen, setPanelOpen] = React.useState(false);
+  const [expanded, setExpanded] = React.useState<string | null>(null);
   const open = async (n: Notification) => {
+    // Nothing to open: show the whole message instead.
+    if (!n.link) setExpanded((e) => (e === n.id ? null : n.id));
+    else setPanelOpen(false);
+    // Go first, then mark read in the background, so the click feels instant.
+    if (n.link) router.push(n.link);
     if (!n.readAt) await api.post("/api/v1/notifications/read", { ids: [n.id] }).catch(() => {});
     qc.invalidateQueries({ queryKey: ["notifications"] });
-    if (n.link) router.push(n.link);
   };
   const dot: Record<string, string> = { success: "bg-success", error: "bg-danger", warning: "bg-warning", info: "bg-cyan" };
 
@@ -221,7 +227,7 @@ function Notifications() {
   };
 
   return (
-    <Popover.Root>
+    <Popover.Root open={panelOpen} onOpenChange={setPanelOpen}>
       <Popover.Trigger asChild>
         <Button variant="ghost" size="icon" aria-label={`Notifications${data?.unread ? `, ${data.unread} unread` : ""}`} className="relative">
           <Bell />
@@ -249,7 +255,7 @@ function Notifications() {
                   <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", n.readAt ? "bg-line" : dot[n.type] ?? "bg-cyan")} />
                   <span className="min-w-0">
                     <span className="block text-[13px] font-medium">{n.title}</span>
-                    {n.body && <span className="mt-0.5 line-clamp-3 text-xs text-muted">{n.body}</span>}
+                    {n.body && <span className={cn("mt-0.5 text-xs text-muted", expanded === n.id ? "block whitespace-pre-wrap" : "line-clamp-3")}>{n.body}</span>}
                     <span className="mt-1 block text-[11px] text-faint">{fmtRelative(n.createdAt)}</span>
                   </span>
                 </button>

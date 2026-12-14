@@ -34,6 +34,12 @@ export default function SettingsPage() {
   const params = useSearchParams();
   const router = useRouter();
   const [tab, setTab] = React.useState(params.get("tab") ?? "profile");
+  const tabParam = params.get("tab");
+  const [seenTab, setSeenTab] = React.useState(tabParam);
+  if (seenTab !== tabParam) {
+    setSeenTab(tabParam);
+    if (tabParam) setTab(tabParam);
+  }
   React.useEffect(() => {
     const err = params.get("error");
     const ok = params.get("connected");

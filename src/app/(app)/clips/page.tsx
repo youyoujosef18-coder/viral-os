@@ -41,6 +41,13 @@ export default function ClipsPage() {
   const params = useSearchParams();
   const router = useRouter();
   const [jobId, setJobId] = React.useState<string | null>(params.get("job"));
+  // Follow ?job= when it changes while this page is open (e.g. clicking a notification).
+  const jobParam = params.get("job");
+  const [seenJob, setSeenJob] = React.useState(jobParam);
+  if (seenJob !== jobParam) {
+    setSeenJob(jobParam);
+    if (jobParam) setJobId(jobParam);
+  }
   const list = useApiQuery<{ jobs: JobSummary[]; capabilities: Capabilities }>(["clip-jobs"], "/api/v1/clips/jobs", { refetchInterval: 4000 });
   const caps = list.data?.capabilities;
   const select = (id: string | null) => {
