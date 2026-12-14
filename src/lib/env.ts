@@ -78,6 +78,8 @@ const schema = z.object({
   TIKTOK_CLIENT_SECRET: optional,
   /** Upload-Post (upload-post.com): posts to TikTok through its TikTok-approved app, so public posts work before our own app is audited. */
   UPLOAD_POST_API_KEY: optional,
+  /** Lime Social (limesocial.io): free plan with API posting; publishes to TikTok publicly through its TikTok app. */
+  LIME_SOCIAL_API_KEY: optional,
 
   INSTAGRAM_APP_ID: optional,
   INSTAGRAM_APP_SECRET: optional,

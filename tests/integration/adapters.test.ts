@@ -348,3 +348,59 @@ describe("TikTok through Upload-Post", () => {
     }
   });
 });
+
+describe("TikTok through Lime Social", () => {
+  it("sends the video link with caption, hashtags and visibility, then confirms from the status endpoint", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { limeSocialPublish } = await import("@/lib/providers/platforms/lime-social");
+    const prev = process.env.LIME_SOCIAL_API_KEY;
+    process.env.LIME_SOCIAL_API_KEY = "lime-key";
+    resetEnvCache();
+    try {
+      let status = { success: true, data: { request_id: "job_1", status: "Processing", results: [{ platform: "tiktok", user: "joe", status: "pending" }] } } as Record<string, unknown>;
+      const calls = mockFetch((c) => {
+        if (c.url === "https://api.limesocial.io/v1/post") return json({ success: true, data: { request_id: "job_1", status: "pending", total_platforms: 1 } }, 201);
+        if (c.url === "https://api.limesocial.io/v1/status/job_1") return json(status);
+        throw new Error(`unexpected ${c.url}`);
+      });
+      const inp = input({ privacy: "PUBLIC_TO_EVERYONE", options: { disableDuet: true } });
+      const first = await limeSocialPublish(inp, "@joe");
+      expect(first).toMatchObject({ state: "processing", uploadRef: { via: "lime-social", requestId: "job_1" } });
+      expect(calls[0].headers.authorization).toBe("lime-key");
+      const body = JSON.parse(String(calls[0].body));
+      expect(body).toMatchObject({ title: "Caption #a #b", mediaUrl: "https://cdn.test/media.mp4", accounts: [{ platform: "tiktok", username: "joe", privacy_level: "PUBLIC_TO_EVERYONE", post_mode: "DIRECT_POST", disable_duet: true }] });
+      expect((await limeSocialPublish(inp, "joe")).state).toBe("processing");
+      status = { success: true, data: { request_id: "job_1", status: "Completed", results: [{ platform: "tiktok", user: "joe", status: "completed", success: true }] } };
+      expect(await limeSocialPublish(inp, "joe")).toMatchObject({ state: "published", providerPostId: "job_1" });
+      expect(calls.filter((c) => c.url.endsWith("/v1/post"))).toHaveLength(1);
+    } finally {
+      process.env.LIME_SOCIAL_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+
+  it("retries with a Bearer key on 401 and reports failures and missing setup as needing the user", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { limeSocialPublish } = await import("@/lib/providers/platforms/lime-social");
+    const prev = process.env.LIME_SOCIAL_API_KEY;
+    delete process.env.LIME_SOCIAL_API_KEY;
+    resetEnvCache();
+    try {
+      expect(await limeSocialPublish(input(), "joe").catch((e) => e.opts)).toMatchObject({ userAction: true, code: "lime_social_not_configured" });
+      process.env.LIME_SOCIAL_API_KEY = "k";
+      resetEnvCache();
+      expect(await limeSocialPublish(input(), " ").catch((e) => e.opts)).toMatchObject({ userAction: true, code: "lime_social_username_missing" });
+      const calls = mockFetch((c) => (c.headers.authorization === "Bearer k" ? json({ success: true, data: { request_id: "j2" } }, 201) : json({ success: false, error: { code: "unauthorized", message: "Invalid token" } }, 401)));
+      expect(await limeSocialPublish(input(), "joe")).toMatchObject({ state: "processing", uploadRef: { requestId: "j2" } });
+      expect(calls.map((c) => c.headers.authorization)).toEqual(["k", "Bearer k"]);
+      mockFetch(() => json({ success: true, data: { status: "Completed", results: [{ platform: "tiktok", status: "failed", success: false, error: "spam_risk_too_many_posts" }] } }));
+      const err = await limeSocialPublish(input({ uploadRef: { via: "lime-social", requestId: "r" } }), "joe").catch((e) => e);
+      expect(err.message).toContain("spam_risk_too_many_posts");
+      mockFetch(() => json({ success: false, error: { message: "No connected account" } }, 404));
+      expect(await limeSocialPublish(input(), "joe").catch((e) => e.opts)).toMatchObject({ userAction: true, status: 404 });
+    } finally {
+      process.env.LIME_SOCIAL_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+});

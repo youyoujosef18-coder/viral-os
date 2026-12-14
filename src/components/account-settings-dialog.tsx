@@ -92,20 +92,26 @@ function AccountSettingsForm({ connection, onClose }: { connection: Connection; 
           )}
           {p === "tiktok" && (
             <div className="grid gap-4 rounded-md border border-line-soft p-3 md:grid-cols-2">
-              <Field label="How posts reach TikTok" htmlFor="acct-tt-via" hint={posting.tiktok?.via === "upload-post" ? "Publishes publicly at the scheduled time through Upload-Post's TikTok-approved app. Needs an Upload-Post API key in the owner console and this TikTok account connected there." : "VIRAL OS's own TikTok app. Until TikTok approves it, videos land in your TikTok inbox as drafts you post from the app (or post as \"Only me\" on a private account)."}>
+              <Field label="How posts reach TikTok" htmlFor="acct-tt-via" hint={posting.tiktok?.via === "lime-social" ? "Free. Publishes publicly at the scheduled time through Lime Social's TikTok app. Needs a Lime Social API key in the owner console and this TikTok account connected in Lime Social." : posting.tiktok?.via === "upload-post" ? "Publishes publicly at the scheduled time through Upload-Post's TikTok-approved app (paid plan). Needs an Upload-Post API key in the owner console and this TikTok account connected there." : "VIRAL OS's own TikTok app. Until TikTok approves it, videos land in your TikTok inbox as drafts you post from the app (or post as \"Only me\" on a private account)."}>
                 <Select
                   id="acct-tt-via"
                   value={posting.tiktok?.via ?? "app"}
                   onChange={(e) => {
-                    const via = e.target.value as "app" | "upload-post";
+                    const via = e.target.value as "app" | "upload-post" | "lime-social";
                     // Public posting is the point of Upload-Post, so start from "Everyone" unless a visibility was chosen.
-                    setPosting({ tiktok: { ...posting.tiktok, via }, ...(via === "upload-post" && !posting.defaultPrivacy ? { defaultPrivacy: "PUBLIC_TO_EVERYONE" } : {}) });
+                    setPosting({ tiktok: { ...posting.tiktok, via }, ...(via !== "app" && !posting.defaultPrivacy ? { defaultPrivacy: "PUBLIC_TO_EVERYONE" } : {}) });
                   }}
                 >
                   <option value="app">VIRAL OS TikTok app (inbox drafts for now)</option>
-                  <option value="upload-post">Upload-Post (publishes automatically)</option>
+                  <option value="lime-social">Lime Social (free, publishes automatically)</option>
+                  <option value="upload-post">Upload-Post (paid, publishes automatically)</option>
                 </Select>
               </Field>
+              {posting.tiktok?.via === "lime-social" && (
+                <Field label="TikTok username in Lime Social" htmlFor="acct-tt-lime" hint="The TikTok account's @username as it appears in Lime Social's dashboard after you connect it.">
+                  <Input id="acct-tt-lime" maxLength={100} value={posting.tiktok?.limeSocialUsername ?? ""} placeholder="e.g. gte_process" onChange={(e) => setPosting({ tiktok: { ...posting.tiktok, limeSocialUsername: e.target.value } })} />
+                </Field>
+              )}
               {posting.tiktok?.via === "upload-post" && (
                 <Field label="Upload-Post profile name" htmlFor="acct-tt-profile" hint="The profile you connected this TikTok account to in Upload-Post's dashboard (Manage Users).">
                   <Input id="acct-tt-profile" maxLength={100} value={posting.tiktok?.uploadPostProfile ?? ""} placeholder="e.g. joe" onChange={(e) => setPosting({ tiktok: { ...posting.tiktok, uploadPostProfile: e.target.value } })} />

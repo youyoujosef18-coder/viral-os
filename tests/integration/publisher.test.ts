@@ -339,3 +339,41 @@ describe("TikTok accounts set to Upload-Post", () => {
     }
   });
 });
+
+describe("TikTok accounts set to Lime Social", () => {
+  it("publish at the scheduled time through Lime Social instead of VIRAL OS's TikTok app", async () => {
+    const { setFetchForTests } = await import("@/lib/providers/http");
+    const { resetEnvCache } = await import("@/lib/env");
+    const { createPost, queuePost, processTarget, getPostDetail } = await import("@/lib/services/publishing");
+    const { user, tt, video } = await setup();
+    await serviceDb().update(schema.platformConnections).set({ settings: { posting: { defaultPrivacy: "PUBLIC_TO_EVERYONE", tiktok: { via: "lime-social", limeSocialUsername: "joe" } } } }).where(eq(schema.platformConnections.id, tt.id));
+    const prev = process.env.LIME_SOCIAL_API_KEY;
+    process.env.LIME_SOCIAL_API_KEY = "k";
+    resetEnvCache();
+    const urls: string[] = [];
+    setFetchForTests(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith("/v1/post")) return new Response(JSON.stringify({ success: true, data: { request_id: "l1", status: "pending" } }), { status: 201 });
+      if (url.endsWith("/v1/status/l1")) return new Response(JSON.stringify({ success: true, data: { status: "Completed", results: [{ platform: "tiktok", user: "joe", status: "completed", success: true }] } }), { status: 200 });
+      throw new Error(`unexpected ${url}`);
+    });
+    try {
+      const post = await createPost(user.id, { title: "Public", baseCaption: "hello", mediaAssetId: video.id, targets: [{ connectionId: tt.id, caption: "", hashtags: [], privacy: "PUBLIC_TO_EVERYONE" }] });
+      await queuePost(user.id, post.id, {});
+      let d = await getPostDetail(user.id, post.id);
+      await processTarget(d.targets[0].id, "publish");
+      d = await getPostDetail(user.id, post.id);
+      expect(d.targets[0].status).toBe("processing");
+      await serviceDb().update(schema.postTargets).set({ nextAttemptAt: new Date(Date.now() - 1000) }).where(eq(schema.postTargets.id, d.targets[0].id));
+      await processTarget(d.targets[0].id, "poll");
+      d = await getPostDetail(user.id, post.id);
+      expect(d.targets[0].status).toBe("published");
+      expect(urls.some((u) => u.includes("open.tiktokapis.com"))).toBe(false);
+    } finally {
+      setFetchForTests(null);
+      process.env.LIME_SOCIAL_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+});
