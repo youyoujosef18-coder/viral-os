@@ -81,6 +81,7 @@ class OpenAIProvider implements AIProvider {
 
 /** Any OpenAI-compatible service from the catalog (Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI). */
 const GEMINI_BUSY_FALLBACK = "gemini-flash-lite-latest";
+const OPENROUTER_REASONING_HEADROOM = 2048;
 
 class CompatProvider implements AIProvider {
   lastUsage: AIProvider["lastUsage"] = null;
@@ -89,15 +90,19 @@ class CompatProvider implements AIProvider {
     this.client = new OpenAI({ apiKey, baseURL, maxRetries: 1, defaultHeaders: name === "openrouter" ? { "HTTP-Referer": env().APP_URL ?? "https://viral-os-iota.vercel.app", "X-Title": "VIRAL OS" } : undefined });
   }
   async generateText({ system, prompt, maxTokens = 4096 }: GenerateParams) {
+    // On OpenRouter, reasoning shares max_tokens with the answer; a thinking model that uses it all returns no
+    // text. Low reasoning effort plus headroom leaves room for the answer (models without reasoning ignore it).
+    const openrouter = this.name === "openrouter";
     const ask = (model: string) =>
       this.client.chat.completions.create({
         model,
-        max_tokens: maxTokens,
+        max_tokens: openrouter ? maxTokens + OPENROUTER_REASONING_HEADROOM : maxTokens,
         messages: [
           { role: "system", content: system },
           { role: "user", content: prompt },
         ],
-      });
+        ...(openrouter ? { reasoning: { effort: "low" } } : {}),
+      } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
     let res: Awaited<ReturnType<typeof ask>>;
     try {
       res = await ask(this.model);

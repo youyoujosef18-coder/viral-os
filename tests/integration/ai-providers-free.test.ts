@@ -176,3 +176,18 @@ describe("empty answers", () => {
     expect(hosts).toEqual(["openrouter", "openrouter", "groq"]);
   });
 });
+
+describe("OpenRouter reasoning budget", () => {
+  it("asks for low reasoning effort and leaves headroom for the answer", async () => {
+    Object.assign(process.env, { AI_PROVIDER: "openrouter", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "", GEMINI_API_KEY: "" });
+    resetEnvCache();
+    let body: { max_tokens?: number; reasoning?: unknown } = {};
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      body = JSON.parse(String(input instanceof Request ? await input.text() : init?.body ?? "{}"));
+      return reply("answer");
+    });
+    await generatePlain({ system: "s", prompt: "p", maxTokens: 1000 });
+    expect(body.reasoning).toEqual({ effort: "low" });
+    expect(body.max_tokens).toBe(3048);
+  });
+});
