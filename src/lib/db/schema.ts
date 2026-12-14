@@ -95,6 +95,42 @@ export const appSettings = pgTable("app_settings", {
  * Answers produced by the on-device (in-browser) AI model, waiting to be picked up when the browser
  * repeats the request that asked for them. Keyed by a hash of the prompt; kept for an hour.
  */
+/** A computer the user connected to answer AI prompts with their own tools (Claude Code, Ollama). */
+export const aiRunners = pgTable(
+  "ai_runners",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    name: text("name").notNull().default("My computer"),
+    tokenHash: text("token_hash").notNull(),
+    engine: text("engine"),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("ai_runners_token_hash").on(t.tokenHash), index("ai_runners_user_idx").on(t.userId)],
+);
+
+/** A prompt waiting for the user's connected computer to answer it. */
+export const aiRemoteJobs = pgTable(
+  "ai_remote_jobs",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    system: text("system").notNull(),
+    prompt: text("prompt").notNull(),
+    maxTokens: integer("max_tokens").notNull(),
+    json: boolean("json").notNull().default(false),
+    status: text("status").notNull().default("pending"),
+    error: text("error"),
+    runnerId: uuid("runner_id"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("ai_remote_jobs_user_key").on(t.userId, t.key)],
+);
+
 export const aiBrowserAnswers = pgTable(
   "ai_browser_answers",
   {

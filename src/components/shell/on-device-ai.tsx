@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import {
   ON_DEVICE_MODELS,
   checkSupport,
+  effectiveModel,
+  type GpuInfo,
   getSettings,
   isModelDownloaded,
   loadModel,
@@ -22,6 +24,10 @@ export function useOnDeviceState() {
 /** Small card in the corner while the model downloads or writes, so a long first load isn't a silent wait. */
 export function OnDeviceAIStatus() {
   const s = useOnDeviceState();
+  // Learn which graphics chip this browser uses early, so requests pick a model it can run.
+  React.useEffect(() => {
+    void checkSupport();
+  }, []);
   if (s.phase !== "loading" && s.phase !== "generating") return null;
   const pct = Math.round(s.progress * 100);
   return (
@@ -48,7 +54,7 @@ export function OnDeviceAIStatus() {
 export function OnDeviceAIPanel({ serverAI }: { serverAI: boolean }) {
   const s = useOnDeviceState();
   const [settings, setSettings] = React.useState(getSettings);
-  const [support, setSupport] = React.useState<{ ok: boolean; reason?: string } | null>(null);
+  const [support, setSupport] = React.useState<{ ok: boolean; reason?: string; gpu?: GpuInfo } | null>(null);
   const [downloaded, setDownloaded] = React.useState<boolean | null>(null);
 
   React.useEffect(() => {
@@ -71,6 +77,8 @@ export function OnDeviceAIPanel({ serverAI }: { serverAI: boolean }) {
     setSettings(getSettings());
   };
   const model = ON_DEVICE_MODELS.find((m) => m.id === settings.model) ?? ON_DEVICE_MODELS[1];
+  const gpu = support?.gpu;
+  const limited = !!gpu?.integrated && effectiveModel(settings.model) !== settings.model;
   const busy = s.phase === "loading" || s.phase === "generating";
 
   return (
@@ -91,6 +99,26 @@ export function OnDeviceAIPanel({ serverAI }: { serverAI: boolean }) {
           <p className="text-[13px] text-muted md:col-span-2">{support.reason} On-device AI needs WebGPU: Chrome or Edge on a Windows, Mac or Linux computer. Phones and Safari usually can&apos;t run it.</p>
         ) : (
           <>
+            {gpu && (
+              <div className={`rounded-md border p-3 text-xs md:col-span-2 ${gpu.integrated ? "border-warning/30 bg-warning/5" : "border-success/30 bg-success/5"}`}>
+                <p className="font-medium text-fg">
+                  This browser is using: {gpu.integrated ? "built-in graphics" : "a dedicated graphics card"} ({[gpu.vendor, gpu.architecture, gpu.description].filter(Boolean).join(" ")})
+                </p>
+                {gpu.integrated ? (
+                  <div className="mt-1 space-y-1 text-muted">
+                    <p>Built-in chips can only run the Light model{limited ? ", so that one is used instead of the model picked below" : ""}. If this computer has an NVIDIA card (for example an RTX 4060), Chrome isn&apos;t using it yet:</p>
+                    <ol className="list-decimal space-y-0.5 pl-5">
+                      <li>Windows Settings → System → Display → Graphics.</li>
+                      <li>Find Google Chrome (or add it: Browse → chrome.exe), open Options, choose <span className="text-fg">High performance</span> (your NVIDIA card), Save.</li>
+                      <li>Quit Chrome completely (also from the tray) and open it again, then come back here.</li>
+                    </ol>
+                    <p>Faster and more reliable on an NVIDIA card: run Ollama through <a className="text-violet-soft underline" href="/team">AI Team → Connect your computer</a>.</p>
+                  </div>
+                ) : (
+                  <p className="mt-1 text-muted">Dedicated cards with 8 GB (such as an RTX 4060) run every model here, including Best.</p>
+                )}
+              </div>
+            )}
             <Field label="Model" htmlFor="od-model" hint={model.note}>
               <Select id="od-model" value={settings.model} disabled={busy} onChange={(e) => update({ model: e.target.value })}>
                 {ON_DEVICE_MODELS.map((m) => (

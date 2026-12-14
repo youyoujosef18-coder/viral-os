@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
  * Optimistic auth redirect only. Every API route and data query enforces auth and RLS itself,
  * so this is a UX convenience, not a security boundary.
  */
-const PUBLIC = ["/login", "/signup", "/auth/callback", "/terms", "/privacy"];
+const PUBLIC = ["/login", "/signup", "/auth/callback", "/terms", "/privacy", "/viral-os-runner.mjs"];
 
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;

@@ -7,11 +7,22 @@ import { env } from "../env";
 import { rateLimit } from "./rate-limit";
 import { logger } from "../logger";
 import { runAsUser } from "../usage";
-import { BROWSER_AI_HEADER, BROWSER_AI_MODEL_HEADER, runWithBrowserAI } from "../ai-context";
+import { BROWSER_AI_HEADER, BROWSER_AI_MODEL_HEADER, RUNNER_HEADER, runWithBrowserAI } from "../ai-context";
+import { authenticateRunner } from "../services/runner";
 import { loadConfigOverrides } from "../services/config";
 
 type Ctx<P> = { req: NextRequest; user: SessionUser; params: P };
-type Options = { rateLimit?: { limit: number; windowSeconds: number; bucket: string } };
+type Options = {
+  rateLimit?: { limit: number; windowSeconds: number; bucket: string };
+  /** Also accept the connected computer's runner token (Authorization: Bearer vos_rt_…). */
+  runner?: boolean;
+};
+
+/** The runner token on a request, if any. */
+function bearer(req: NextRequest): string | null {
+  const h = req.headers.get("authorization");
+  return h?.startsWith("Bearer ") ? h.slice(7).trim() : null;
+}
 
 function sameOrigin(req: NextRequest): boolean {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return true;
@@ -74,8 +85,20 @@ export function route<P extends Record<string, string> = Record<string, string>>
       // Authenticated handlers are always request-time; never let the build try to prerender them.
       await connection();
       await loadConfigOverrides();
-      if (!sameOrigin(req)) throw new ApiError(403, "Cross-origin request rejected", "forbidden");
-      const user = await requireUser();
+      // A runner token is a bearer credential, not a cookie, so the cross-origin check doesn't apply to it.
+      const token = bearer(req);
+      let user: SessionUser;
+      let viaRunner = false;
+      if (token) {
+        if (!options.runner) throw new ApiError(403, "This token can only be used by the VIRAL OS runner.", "forbidden");
+        const auth = await authenticateRunner(token);
+        if (!auth) throw new AuthError("This computer's token isn't valid any more. Connect the computer again from AI Team.");
+        user = { id: auth.userId, email: auth.email, role: auth.role };
+        viaRunner = true;
+      } else {
+        if (!sameOrigin(req)) throw new ApiError(403, "Cross-origin request rejected", "forbidden");
+        user = await requireUser();
+      }
       // The workspace owner has no per-user request limits.
       if (options.rateLimit && user.role !== "owner") {
         const rl = await rateLimit(`${options.rateLimit.bucket}:${user.id}`, options.rateLimit.limit, options.rateLimit.windowSeconds);
@@ -88,7 +111,13 @@ export function route<P extends Record<string, string> = Record<string, string>>
       }
       // Everything metered during this request (AI calls, YouTube quota) is attributed to this user.
       // The browser says whether it can run the on-device AI model; AI code reads this when no provider works.
-      const browserAI = { userId: user.id, capable: req.headers.get(BROWSER_AI_HEADER) === "1", model: req.headers.get(BROWSER_AI_MODEL_HEADER)?.slice(0, 120) || null };
+      const browserAI = {
+        userId: user.id,
+        capable: req.headers.get(BROWSER_AI_HEADER) === "1",
+        model: req.headers.get(BROWSER_AI_MODEL_HEADER)?.slice(0, 120) || null,
+        remote: req.headers.get(RUNNER_HEADER) === "1",
+        runner: viaRunner,
+      };
       const result = await runWithBrowserAI(browserAI, () => runAsUser(user.id, () => handler({ req, user, params })));
       if (result instanceof Response) return result;
       return NextResponse.json(result ?? { ok: true });

@@ -153,7 +153,8 @@ export function integrationStatus(): Record<IntegrationKey, boolean> {
       (e.AI_PROVIDER === "gateway" && gatewayReachable(e)) ||
       (e.AI_PROVIDER === "mock" && e.NODE_ENV === "test") ||
       (e.AI_PROVIDER !== "none" && e.AI_PROVIDER !== "mock" && (!!e.ANTHROPIC_API_KEY || !!e.OPENAI_API_KEY || COMPAT_PROVIDERS.some((p) => !!e[p.keyVar]))) ||
-      !!browserAIContext()?.capable,
+      !!browserAIContext()?.capable ||
+      !!browserAIContext()?.remote,
     image: (e.IMAGE_PROVIDER === "openai" && !!e.OPENAI_API_KEY) || (e.IMAGE_PROVIDER === "gateway" && gatewayReachable(e)),
     youtube_oauth: !!e.GOOGLE_CLIENT_ID && !!e.GOOGLE_CLIENT_SECRET,
     youtube_public: !!e.YOUTUBE_API_KEY,

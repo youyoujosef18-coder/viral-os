@@ -1,6 +1,7 @@
 "use client";
 
 import { describeError, generateOnDevice, onDeviceHeaders, type OnDevicePrompt } from "./on-device-ai";
+import { announceComputerWork, computerHeaders } from "./computer-ai";
 
 export class ClientApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: unknown) {
@@ -13,7 +14,7 @@ export class ClientApiError extends Error {
 
 async function send(method: string, url: string, body: unknown) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
-  const headers: Record<string, string> = { ...(typeof window !== "undefined" ? onDeviceHeaders() : {}) };
+  const headers: Record<string, string> = { ...(typeof window !== "undefined" ? { ...onDeviceHeaders(), ...computerHeaders() } : {}) };
   if (body && !isForm) headers["Content-Type"] = "application/json";
   return fetch(url, {
     method,
@@ -41,7 +42,12 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 
     // No paid AI provider could answer: write the answer with the on-device model, store it, repeat the request.
     if (res.status === 428 && e.code === "browser_ai_required" && round < MAX_ON_DEVICE_ROUNDS) {
-      const d = e.details as { key: string } & OnDevicePrompt;
+      const d = e.details as { key: string; via?: string } & OnDevicePrompt;
+      // Queued for the user's connected computer: wait for its answer, then repeat the request.
+      if (d.via === "runner") {
+        await waitForComputer(d.key);
+        continue;
+      }
       let answer: { text: string; model: string };
       try {
         answer = await generateOnDevice(d);
@@ -53,6 +59,27 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
       continue;
     }
     throw new ClientApiError(res.status, e.message ?? `Request failed (${res.status})`, e.code, e.details);
+  }
+}
+
+/** How long the browser waits for the connected computer to answer one prompt. */
+const COMPUTER_WAIT_MS = 5 * 60_000;
+
+async function waitForComputer(key: string) {
+  announceComputerWork("writing");
+  const started = Date.now();
+  try {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const res = await fetch(`/api/v1/ai/remote-jobs?key=${key}`, { credentials: "same-origin" });
+      const data = res.ok ? ((await res.json()) as { status: string; error: string | null; online: boolean }) : null;
+      if (data?.status === "done") return;
+      if (data?.status === "failed") throw new ClientApiError(502, `Your computer couldn't answer: ${data.error ?? "unknown error"}`, "computer_failed");
+      if (data && !data.online && Date.now() - started > 90_000) throw new ClientApiError(503, "Your computer went offline. Start the VIRAL OS runner again and retry.", "runner_offline");
+      if (Date.now() - started > COMPUTER_WAIT_MS) throw new ClientApiError(504, "Your computer is taking too long to answer. Check the runner window on it, then try again.", "computer_timeout");
+    }
+  } finally {
+    announceComputerWork("done");
   }
 }
 

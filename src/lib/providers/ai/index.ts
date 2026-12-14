@@ -10,6 +10,7 @@ import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../../ai-catalog";
 import { brokenReason, isLastingFailure, loadAIHealth, recordAIHealth } from "./health";
 import { browserAIContext } from "../../ai-context";
 import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
+import { enqueueRemoteJob, onlineRunner } from "../../services/runner";
 
 export type GenerateParams = { system: string; prompt: string; temperature?: number; maxTokens?: number };
 
@@ -218,15 +219,25 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
   }
 
   const browser = browserAIContext();
-  if (browser?.capable) {
+  if (browser && (browser.capable || browser.remote)) {
     const key = promptKey(p.system, p.prompt);
+    const request = { key, system: p.system, prompt: p.prompt, maxTokens: Math.min(p.maxTokens ?? 2048, BROWSER_MAX_TOKENS), json: opts.json };
     const answer = await findBrowserAnswer(browser.userId, key);
     if (answer) {
       const ai = browserProvider(answer.model, answer.text);
       await meterCall(ai);
       return { text: answer.text, ai };
     }
-    throw new BrowserAIRequiredError({ key, system: p.system, prompt: p.prompt, maxTokens: Math.min(p.maxTokens ?? 2048, BROWSER_MAX_TOKENS), json: opts.json });
+    // The connected computer asking for itself: hand it the prompt directly.
+    if (browser.runner) throw new BrowserAIRequiredError(request);
+    // The user's computer is online: queue the prompt for it and let the browser wait for the answer.
+    // It comes before the in-browser model because it usually runs a much stronger one (Claude, or a GPU model).
+    if (browser.remote && (await onlineRunner(browser.userId))) {
+      await enqueueRemoteJob(browser.userId, request);
+      throw new BrowserAIRequiredError(request, "runner");
+    }
+    if (browser.capable) throw new BrowserAIRequiredError(request);
+    if (!failures.length) throw new ApiError(503, "Your computer isn't answering. Start the VIRAL OS runner on it (AI Team → Your computer), or add an AI key in the owner console.", "runner_offline");
   }
 
   if (!failures.length) throw new NotConfiguredError("AI provider", AI_SETUP);
@@ -256,16 +267,20 @@ export async function testAIProviders() {
   );
 }
 
-/** True when a server-side provider is set up, or the caller's browser can run the on-device model. */
+/** True when a server-side provider is set up, or the caller's browser or connected computer can answer. */
 export function isAIConfigured() {
-  return getAIProviders().length > 0 || !!browserAIContext()?.capable;
+  const b = browserAIContext();
+  return getAIProviders().length > 0 || !!b?.capable || !!b?.remote;
 }
 
 /** The on-device model's output, presented like any other provider. */
 const BROWSER_MAX_TOKENS = 3000;
 function browserProvider(model: string | null, text: string): AIProvider {
+  // Answers from the user's connected computer are stored as "computer/<engine>".
+  if (model?.startsWith(COMPUTER_PREFIX)) return { name: "your-computer", model: model.slice(COMPUTER_PREFIX.length) || "runner", lastUsage: null, generateText: async () => text };
   return { name: "on-device", model: model ?? "browser model", lastUsage: null, generateText: async () => text };
 }
+export const COMPUTER_PREFIX = "computer/";
 
 /** Extract the first JSON object/array from model output (tolerates code fences). */
 export function extractJson(text: string): unknown {

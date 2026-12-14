@@ -78,6 +78,13 @@
       "when": 1796946000000,
       "tag": "0010_ai_team",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797260000000,
+      "tag": "0011_ai_runner",
+      "breakpoints": true
     }
   ]
 }

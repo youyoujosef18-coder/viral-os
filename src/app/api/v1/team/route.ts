@@ -4,6 +4,7 @@ import { schema, withUser } from "@/lib/db/client";
 import { TEAM_TEMPLATES } from "@/lib/services/team";
 import { getWorkingAIProviders } from "@/lib/providers/ai";
 import { browserAIContext } from "@/lib/ai-context";
+import { listRunners } from "@/lib/services/runner";
 
 /** The AI team: members with their stats, the templates to hire from, approved results, and which AI does the work. */
 export const GET = route(async ({ user }) => {
@@ -38,9 +39,11 @@ export const GET = route(async ({ user }) => {
     };
   });
   const { working, broken } = await getWorkingAIProviders();
+  const runners = await listRunners(user.id);
   return {
     ...data,
     templates: TEAM_TEMPLATES,
-    ai: { server: working.map((p) => `${p.name}/${p.model}`), broken, onDevice: !!browserAIContext()?.capable },
+    runners,
+    ai: { server: working.map((p) => `${p.name}/${p.model}`), broken, onDevice: !!browserAIContext()?.capable, computer: runners.some((r) => r.online) },
   };
 });

@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, Copy, Cpu, Pencil, Play, Plus, UsersRound, AlertTriangle, CircleDashed } from "lucide-react";
+import { CheckCircle2, Copy, Cpu, Laptop, Pencil, Play, Plus, Trash2, UsersRound, AlertTriangle, CircleDashed } from "lucide-react";
 import { api, errorText } from "@/lib/client/api";
 import { useAction, useApiQuery, useMe } from "@/lib/client/hooks";
 import { Badge, Button, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Panel, PanelHeader, Select, SkeletonRows, Switch, TabPanel, Tabs, Textarea } from "@/components/ui/primitives";
 import { cn, fmtRelative } from "@/lib/client/utils";
+import { PixelOffice, type OfficeActivity } from "@/components/team/pixel-office";
 
 type Member = {
   id: string;
@@ -31,7 +32,9 @@ type Member = {
 type Template = { name: string; role: string; instructions: string; task: string; criteria: string; schedule: Member["schedule"]; minScore: number };
 type Result = { id: string; agentId: string; agentName: string; role: string; output: string | null; score: number | null; review: string | null; provider: string | null; createdAt: string };
 type Run = { id: string; output: string | null; status: string; error: string | null; score: number | null; review: string | null; approved: boolean; attempts: number; trigger: string; provider: string | null; createdAt: string };
-type TeamData = { members: Member[]; templates: Template[]; results: Result[]; ai: { server: string[]; broken?: { name: string; model: string; reason: string }[]; onDevice: boolean } };
+type Runner = { id: string; name: string; engine: string | null; lastSeenAt: string | null; createdAt: string; online: boolean };
+type TeamData = { members: Member[]; templates: Template[]; results: Result[]; runners: Runner[]; ai: { server: string[]; broken?: { name: string; model: string; reason: string }[]; onDevice: boolean; computer: boolean } };
+type SetActivity = (id: string, a: OfficeActivity | null) => void;
 
 const SCHEDULE_LABEL: Record<Member["schedule"], string> = { manual: "On demand", daily: "Every day", weekly: "Every week" };
 
@@ -49,6 +52,36 @@ export default function TeamPage() {
   const [runAll, setRunAll] = React.useState<{ done: number; total: number; current: string } | null>(null);
   const qc = useQueryClient();
   const members = data.data?.members ?? [];
+  const [activity, setActivityMap] = React.useState<Record<string, OfficeActivity>>({});
+  const setActivity = React.useCallback<SetActivity>((id, a) => {
+    setActivityMap((m) => {
+      const next = { ...m };
+      if (a) next[id] = a;
+      else delete next[id];
+      return next;
+    });
+    // Results stay on the office bubble for a while, then clear.
+    if (a && a.state !== "writing")
+      setTimeout(() => setActivityMap((m) => {
+        if (m[id]?.at !== a.at) return m;
+        const next = { ...m };
+        delete next[id];
+        return next;
+      }), 20_000);
+  }, []);
+  const [computerBusy, setComputerBusy] = React.useState(false);
+  React.useEffect(() => {
+    const on = (e: Event) => setComputerBusy((e as CustomEvent<{ state: string }>).detail.state === "writing");
+    window.addEventListener("viral:computer-ai", on);
+    return () => window.removeEventListener("viral:computer-ai", on);
+  }, []);
+  const onlineComputer = data.data?.runners.find((r) => r.online) ?? null;
+  // Refresh now and then so scheduled work done by the connected computer shows up.
+  React.useEffect(() => {
+    if (!onlineComputer) return;
+    const t = setInterval(() => qc.invalidateQueries({ queryKey: ["team"] }), 30_000);
+    return () => clearInterval(t);
+  }, [onlineComputer, qc]);
 
   const runWholeTeam = async () => {
     const active = members.filter((m) => m.enabled);
@@ -56,10 +89,13 @@ export default function TeamPage() {
     let passed = 0;
     for (let i = 0; i < active.length; i++) {
       setRunAll({ done: i, total: active.length, current: active[i].name });
+      setActivity(active[i].id, { state: "writing", at: Date.now() });
       try {
         const run = await api.post<Run>(`/api/v1/team/${active[i].id}/run`);
         if (run.approved) passed++;
+        setActivity(active[i].id, { state: "done", score: run.score, approved: run.approved, at: Date.now() });
       } catch (err) {
+        setActivity(active[i].id, { state: "failed", at: Date.now() });
         toast.error(`${active[i].name}: ${errorText(err)}`);
       }
       await qc.invalidateQueries({ queryKey: ["team"] });
@@ -82,7 +118,22 @@ export default function TeamPage() {
       />
       {data.isLoading ? <Panel><SkeletonRows /></Panel> : data.error ? <Panel><ErrorState error={data.error} onRetry={() => data.refetch()} /></Panel> : (
         <>
-          <EnginePanel ai={data.data!.ai} />
+          <EnginePanel ai={data.data!.ai} runners={data.data!.runners} />
+          {members.length > 0 && (
+            <div className="mb-4">
+              <PixelOffice
+                members={members}
+                activity={activity}
+                computer={onlineComputer ? { name: onlineComputer.name, engine: onlineComputer.engine } : null}
+                computerBusy={computerBusy}
+                onSelect={(id) => {
+                  const m = members.find((x) => x.id === id);
+                  if (m) setOpenMember(m);
+                }}
+              />
+              <p className="mt-1.5 text-[11px] text-faint">Office art from Pixel Agents (MIT). Click a name to see that member&apos;s runs.</p>
+            </div>
+          )}
           {runAll && (
             <Panel className="mb-4 p-4" aria-live="polite">
               <p className="text-[13px]">Working: <span className="font-medium">{runAll.current}</span> ({runAll.done + 1} of {runAll.total}). Each member writes, gets reviewed, and redoes weak work once.</p>
@@ -95,7 +146,7 @@ export default function TeamPage() {
             <Tabs value={tab} onValueChange={setTab} items={[{ value: "team", label: `Team (${members.length})` }, { value: "results", label: `Results (${data.data!.results.length})` }, { value: "hire", label: "Add members" }]}>
               <TabPanel value="team">
                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                  {members.map((m) => <MemberCard key={m.id} m={m} disabled={!!runAll} onOpen={() => setOpenMember(m)} onEdit={() => setEditing(m)} />)}
+                  {members.map((m) => <MemberCard key={m.id} m={m} disabled={!!runAll} onOpen={() => setOpenMember(m)} onEdit={() => setEditing(m)} setActivity={setActivity} />)}
                 </div>
               </TabPanel>
               <TabPanel value="results"><Results results={data.data!.results} /></TabPanel>
@@ -111,38 +162,142 @@ export default function TeamPage() {
 }
 
 /** Which AI does the work, and what that means for scheduled tasks. */
-function EnginePanel({ ai }: { ai: TeamData["ai"] }) {
+function EnginePanel({ ai, runners }: { ai: TeamData["ai"]; runners: Runner[] }) {
   const { data: me } = useMe();
   const isOwner = (me as { role?: string } | undefined)?.role === "owner";
   const server = ai.server.length > 0;
+  const computer = runners.find((r) => r.online);
+  const [connect, setConnect] = React.useState(false);
+  const headline = server
+    ? `Working with: ${ai.server.join(", ")}`
+    : computer
+      ? `Working with: your computer (${computer.engine ?? computer.name})`
+      : ai.onDevice
+        ? "Working with: on-device AI in this browser (free)"
+        : "No AI is available yet";
   return (
-    <Panel className="mb-4 flex flex-wrap items-start gap-3 p-4">
-      <Cpu className="mt-0.5 size-5 shrink-0 text-violet-soft" aria-hidden />
-      <div className="min-w-0 flex-1 text-[13px]">
-        <p className="font-medium">
-          {server ? `Working with: ${ai.server.join(", ")}` : ai.onDevice ? "Working with: on-device AI in this browser (free)" : "No AI is available yet"}
-          {server && ai.onDevice && <span className="font-normal text-muted">, then on-device AI if those fail</span>}
-        </p>
-        <p className="mt-0.5 text-muted">
-          {server
-            ? "Scheduled members run in the background, even when VIRAL OS is closed."
-            : ai.onDevice
-              ? "Members run while this page is open. For scheduled work in the background, add a free Gemini, Groq or OpenRouter key."
-              : "Turn on On-device AI in Settings → Integrations, or add a free Gemini, Groq or OpenRouter key."}
-        </p>
-        {!!ai.broken?.length && (
-          <ul className="mt-2 space-y-0.5 text-xs text-warning">
-            {ai.broken.map((b) => <li key={b.name}>{b.name} is not working and is skipped: {b.reason}</li>)}
-          </ul>
-        )}
+    <Panel className="mb-4 p-4">
+      <div className="flex flex-wrap items-start gap-3">
+        <Cpu className="mt-0.5 size-5 shrink-0 text-violet-soft" aria-hidden />
+        <div className="min-w-0 flex-1 text-[13px]">
+          <p className="font-medium">
+            {headline}
+            {server && computer && <span className="font-normal text-muted">, then your computer if those fail</span>}
+          </p>
+          <p className="mt-0.5 text-muted">
+            {server
+              ? "Scheduled members run in the background, even when VIRAL OS is closed."
+              : computer
+                ? "Your computer answers every AI request on the site and runs scheduled members while the runner is open on it."
+                : ai.onDevice
+                  ? "Members run while this page is open. Connect your computer (Claude Code or Ollama) or add a free Gemini or Groq key for more."
+                  : "Connect your computer to use your own Claude account (Claude Code) or a local model on your graphics card (Ollama), or add a free Gemini, Groq or OpenRouter key."}
+          </p>
+          {!!ai.broken?.length && (
+            <ul className="mt-2 space-y-0.5 text-xs text-warning">
+              {ai.broken.map((b) => <li key={b.name}>{b.name} is not working and is skipped: {b.reason}</li>)}
+            </ul>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant={computer || server ? "secondary" : "primary"} onClick={() => setConnect(true)}><Laptop /> {runners.length ? "Your computer" : "Connect your computer"}</Button>
+          {isOwner && !server && <Link href="/admin?tab=keys&group=AI"><Button size="sm"><Plus /> Add a free AI key</Button></Link>}
+        </div>
       </div>
-      {isOwner && !server && <Link href="/admin?tab=keys&group=AI"><Button size="sm"><Plus /> Add a free AI key</Button></Link>}
+      {runners.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-2 border-t border-line-soft pt-3 text-xs">
+          {runners.map((r) => (
+            <li key={r.id} className="flex items-center gap-1.5 rounded-md border border-line-soft px-2 py-1">
+              <span className={cn("size-2 rounded-full", r.online ? "bg-success" : "bg-faint")} aria-hidden />
+              <span className="font-medium">{r.name}</span>
+              <span className="text-muted">{r.online ? `online${r.engine ? `, ${r.engine}` : ""}` : r.lastSeenAt ? `offline, last seen ${fmtRelative(r.lastSeenAt)}` : "not started yet"}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {connect && <ComputerDialog runners={runners} onClose={() => setConnect(false)} />}
     </Panel>
   );
 }
 
-function MemberCard({ m, disabled, onOpen, onEdit }: { m: Member; disabled: boolean; onOpen: () => void; onEdit: () => void }) {
-  const run = useAction(() => api.post<Run>(`/api/v1/team/${m.id}/run`), {
+/** Connect a computer: create its token and show the two commands to run on it. */
+function ComputerDialog({ runners, onClose }: { runners: Runner[]; onClose: () => void }) {
+  const [name, setName] = React.useState("My PC");
+  const [created, setCreated] = React.useState<{ token: string; name: string } | null>(null);
+  const create = useAction((n: string) => api.post<{ token: string; runner: Runner }>("/api/v1/runner/tokens", { name: n }), {
+    invalidate: [["team"]],
+    onSuccess: (r) => setCreated({ token: r.token, name: r.runner.name }),
+  });
+  const remove = useAction((id: string) => api.del(`/api/v1/runner/tokens/${id}`), { invalidate: [["team"]], success: "Computer disconnected" });
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const download = `curl.exe -L -o viral-os-runner.mjs ${origin}/viral-os-runner.mjs`;
+  const start = created ? `node viral-os-runner.mjs --url ${origin} --token ${created.token}` : "";
+  const copy = (t: string) => {
+    navigator.clipboard.writeText(t);
+    toast.success("Copied");
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Your computer as the AI engine" description="A small script on your computer answers the site's AI requests with Claude Code (your own Claude account) or Ollama (a free model on your graphics card)." wide>
+      <div className="space-y-4 text-[13px]">
+        <ol className="list-decimal space-y-2 pl-5 text-muted">
+          <li>
+            Install <a className="text-violet-soft underline" href="https://nodejs.org" target="_blank" rel="noreferrer">Node.js</a> 18 or later, and one AI engine:
+            <ul className="mt-1 list-disc space-y-1 pl-5">
+              <li><span className="text-fg">Claude Code</span> (needs a Claude Pro or Max plan; uses that plan&apos;s limits). In PowerShell: <code className="rounded bg-ink-2 px-1">irm https://claude.ai/install.ps1 | iex</code>, then run <code className="rounded bg-ink-2 px-1">claude</code> once to sign in.</li>
+              <li><span className="text-fg">or Ollama</span> (free, runs on your NVIDIA card): install from <a className="text-violet-soft underline" href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>, then <code className="rounded bg-ink-2 px-1">ollama pull qwen2.5:7b</code> (fits an 8 GB RTX 4060).</li>
+            </ul>
+          </li>
+          <li>Create a token for this computer below, then run the two commands in PowerShell and leave that window open.</li>
+        </ol>
+        {!created ? (
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="Computer name" htmlFor="rn-name" className="min-w-48 flex-1"><Input id="rn-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></Field>
+            <Button variant="primary" onClick={() => create.mutate(name)} loading={create.isPending}><Laptop /> Create token</Button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-warning">This token is shown once. Anyone with it can read the prompts your workspace sends and answer them, so keep it private.</p>
+            {[download, start].map((cmd, i) => (
+              <div key={i} className="flex items-start gap-2">
+                <code className="min-w-0 flex-1 break-all rounded-md bg-ink-2 p-2 text-xs">{cmd}</code>
+                <Button size="sm" variant="ghost" onClick={() => copy(cmd)} aria-label={`Copy command ${i + 1}`}><Copy /></Button>
+              </div>
+            ))}
+            <p className="text-xs text-muted">Add <code className="rounded bg-ink-2 px-1">--engine ollama</code> to use Ollama when Claude Code is also installed, and <code className="rounded bg-ink-2 px-1">--model</code> to pick a model. &ldquo;{created.name}&rdquo; shows as online here within a few seconds of starting.</p>
+          </div>
+        )}
+        {runners.length > 0 && (
+          <div className="border-t border-line-soft pt-3">
+            <p className="mb-2 font-medium">Connected computers</p>
+            <ul className="space-y-1.5">
+              {runners.map((r) => (
+                <li key={r.id} className="flex items-center gap-2 text-xs">
+                  <span className={cn("size-2 rounded-full", r.online ? "bg-success" : "bg-faint")} aria-hidden />
+                  <span className="font-medium">{r.name}</span>
+                  <span className="flex-1 text-muted">{r.online ? `online${r.engine ? `, ${r.engine}` : ""}` : r.lastSeenAt ? `last seen ${fmtRelative(r.lastSeenAt)}` : "never started"}</span>
+                  <Button size="sm" variant="ghost" onClick={() => remove.mutate(r.id)} loading={remove.isPending && remove.variables === r.id}><Trash2 /> Disconnect</Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+function MemberCard({ m, disabled, onOpen, onEdit, setActivity }: { m: Member; disabled: boolean; onOpen: () => void; onEdit: () => void; setActivity: SetActivity }) {
+  const run = useAction(async () => {
+    setActivity(m.id, { state: "writing", at: Date.now() });
+    try {
+      const r = await api.post<Run>(`/api/v1/team/${m.id}/run`);
+      setActivity(m.id, { state: "done", score: r.score, approved: r.approved, at: Date.now() });
+      return r;
+    } catch (err) {
+      setActivity(m.id, { state: "failed", at: Date.now() });
+      throw err;
+    }
+  }, {
     invalidate: [["team"], ["team-runs", m.id]],
     success: (r) => (r.approved ? `${m.name} delivered ${r.score}/10. Saved to Results.` : r.score === null ? `${m.name} finished. The review couldn't score it.` : `${m.name} scored ${r.score}/10, below the ${m.minScore} bar. Open their runs to see the feedback.`),
   });
@@ -277,7 +432,7 @@ function MemberEditor({ member, onClose }: { member: Member; onClose: () => void
         <Field label="Standing task" htmlFor="tm-t" className="sm:col-span-2" hint="What they do every time they run. They always get your accounts, recent analytics, ideas and scripts as context."><Textarea id="tm-t" rows={4} value={f.task} onChange={(e) => setF({ ...f, task: e.target.value })} /></Field>
         <Field label="Pass criteria" htmlFor="tm-c" className="sm:col-span-2" hint="The reviewer scores each result against this. Be specific."><Textarea id="tm-c" rows={3} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} /></Field>
         <Field label="Personality and expertise" htmlFor="tm-i" className="sm:col-span-2"><Textarea id="tm-i" rows={3} value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} /></Field>
-        <Field label="Schedule" htmlFor="tm-s" hint="Scheduled runs need a server AI key (free Gemini, Groq or OpenRouter work)."><Select id="tm-s" value={f.schedule} onChange={(e) => setF({ ...f, schedule: e.target.value as Member["schedule"] })}>{(Object.keys(SCHEDULE_LABEL) as Member["schedule"][]).map((s) => <option key={s} value={s}>{SCHEDULE_LABEL[s]}</option>)}</Select></Field>
+        <Field label="Schedule" htmlFor="tm-s" hint="Scheduled runs need a server AI key (free Gemini, Groq or OpenRouter work) or your connected computer running."><Select id="tm-s" value={f.schedule} onChange={(e) => setF({ ...f, schedule: e.target.value as Member["schedule"] })}>{(Object.keys(SCHEDULE_LABEL) as Member["schedule"][]).map((s) => <option key={s} value={s}>{SCHEDULE_LABEL[s]}</option>)}</Select></Field>
         <Field label={`Pass mark (${f.minScore}/10)`} htmlFor="tm-m" hint="Results scoring at least this are saved to Results."><input id="tm-m" type="range" min={1} max={10} step={1} value={f.minScore} onChange={(e) => setF({ ...f, minScore: Number(e.target.value) })} className="w-full accent-violet" /></Field>
       </div>
     </Dialog>

@@ -63,12 +63,49 @@ export function hasWebGPU() {
 
 let gpuUsable: boolean | undefined;
 let gpuCrashedThisPage = false;
-export async function checkSupport(): Promise<{ ok: boolean; reason?: string }> {
+
+/** Which graphics chip the browser gives WebGPU. Laptops with two GPUs often get the built-in one. */
+export type GpuInfo = { vendor: string; architecture: string; description: string; integrated: boolean };
+const GPU_KEY = "viralos.gpu";
+type Adapter = { info?: { vendor?: string; architecture?: string; description?: string; device?: string }; isFallbackAdapter?: boolean };
+
+function describeAdapter(a: Adapter): GpuInfo {
+  const vendor = a.info?.vendor?.toLowerCase() ?? "";
+  const architecture = a.info?.architecture ?? "";
+  return {
+    vendor,
+    architecture,
+    description: a.info?.description || a.info?.device || "",
+    integrated: !!a.isFallbackAdapter || /intel|qualcomm|arm|imagination|apple/.test(vendor) || /^gen-/.test(architecture),
+  };
+}
+
+/** The last graphics chip seen, remembered so requests can be routed before the async check finishes. */
+export function lastGpu(): GpuInfo | null {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(GPU_KEY) : null;
+    return raw ? (JSON.parse(raw) as GpuInfo) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkSupport(): Promise<{ ok: boolean; reason?: string; gpu?: GpuInfo }> {
   if (typeof navigator === "undefined" || !("gpu" in navigator)) return { ok: false, reason: "This browser has no WebGPU. Use Chrome or Edge on a computer." };
   try {
-    const adapter = await (navigator as Navigator & { gpu: { requestAdapter(): Promise<unknown | null> } }).gpu.requestAdapter();
+    const adapter = await (navigator as Navigator & { gpu: { requestAdapter(o?: { powerPreference?: string }): Promise<Adapter | null> } }).gpu.requestAdapter({ powerPreference: "high-performance" });
     gpuUsable = !!adapter;
-    return adapter ? { ok: true } : { ok: false, reason: "WebGPU is present but no usable graphics adapter was found." };
+    if (!adapter) return { ok: false, reason: "WebGPU is present but no usable graphics adapter was found." };
+    const gpu = describeAdapter(adapter);
+    const before = lastGpu();
+    try {
+      localStorage.setItem(GPU_KEY, JSON.stringify(gpu));
+    } catch {
+      // storage unavailable
+    }
+    // On-device AI was turned off after crashes on a built-in chip; a dedicated card is a fresh start.
+    if (!gpu.integrated && before?.integrated && readSettings().gpuCrashes) saveSettings({ enabled: true });
+    return { ok: true, gpu };
   } catch (err) {
     gpuUsable = false;
     return { ok: false, reason: describeError(err) };
@@ -81,7 +118,12 @@ export function onDeviceHeaders(): Record<string, string> {
   if (!s.enabled || !hasWebGPU()) return {};
   // After a graphics crash the GPU stays unusable until the page reloads.
   if (gpuCrashedThisPage) return {};
-  return { "x-viral-browser-ai": "1", "x-viral-browser-ai-model": s.model };
+  return { "x-viral-browser-ai": "1", "x-viral-browser-ai-model": effectiveModel(s.model) };
+}
+
+/** Built-in graphics chips reset under the larger models (seen on Intel Iris Xe), so they get the Light one. */
+export function effectiveModel(model: string) {
+  return lastGpu()?.integrated ? ON_DEVICE_MODELS[0].id : model;
 }
 
 /**
@@ -142,7 +184,7 @@ async function unload() {
 }
 
 export function loadModel(): Promise<MLCEngineInterface> {
-  const { model } = readSettings();
+  const model = effectiveModel(readSettings().model);
   if (enginePromise && loadedModel === model) return enginePromise;
   if (enginePromise) void unload();
   loadedModel = model;

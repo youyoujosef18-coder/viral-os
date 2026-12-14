@@ -14,6 +14,7 @@ import {
 import { NAV, ALL_NAV, OWNER_NAV } from "@/lib/client/nav";
 import { cn, fmtRelative } from "@/lib/client/utils";
 import { api, errorText } from "@/lib/client/api";
+import { setComputer, type ComputerInfo } from "@/lib/client/computer-ai";
 import { useConnections, useMe } from "@/lib/client/hooks";
 import { Button, Menu, Skeleton, Tooltip } from "@/components/ui/primitives";
 import { PlatformMark } from "@/components/ui/domain";
@@ -166,7 +167,15 @@ type Notification = { id: string; type: string; title: string; body: string | nu
 function Notifications() {
   const qc = useQueryClient();
   const router = useRouter();
-  const { data } = useQuery({ queryKey: ["notifications"], queryFn: () => api.get<{ items: Notification[]; unread: number }>("/api/v1/notifications"), refetchInterval: 30_000 });
+  const { data } = useQuery({
+    queryKey: ["notifications"],
+    queryFn: async () => {
+      const d = await api.get<{ items: Notification[]; unread: number; runner?: ComputerInfo | null }>("/api/v1/notifications");
+      setComputer(d.runner ?? null);
+      return d;
+    },
+    refetchInterval: 30_000,
+  });
   const markAll = async () => {
     await api.post("/api/v1/notifications/read", {});
     qc.invalidateQueries({ queryKey: ["notifications"] });

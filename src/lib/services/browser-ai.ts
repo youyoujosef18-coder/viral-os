@@ -20,8 +20,9 @@ export function promptKey(system: string, prompt: string) {
 export type BrowserAIRequest = { key: string; system: string; prompt: string; maxTokens: number; json: boolean };
 
 export class BrowserAIRequiredError extends ApiError {
-  constructor(request: BrowserAIRequest) {
-    super(428, "This needs the on-device AI model in your browser.", "browser_ai_required", request);
+  /** via "runner": the prompt is queued for the user's connected computer; the browser waits for it. */
+  constructor(request: BrowserAIRequest, via: "browser" | "runner" = "browser") {
+    super(428, via === "runner" ? "Your computer is writing this answer." : "This needs the on-device AI model in your browser.", "browser_ai_required", { ...request, via });
   }
 }
 
