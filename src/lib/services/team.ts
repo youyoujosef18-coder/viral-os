@@ -113,6 +113,9 @@ export function parsePlainVerdict(text: string): { score: number; feedback: stri
   return { score, feedback: fb.slice(0, 1000) };
 }
 
+/** Requests get 300 s; a redo only starts if the first write and review took less than this. */
+const REDO_BEFORE_MS = 110_000;
+
 /** Day-level date so a prompt stays identical while the on-device model answers it (see browser-ai). */
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -203,10 +206,13 @@ Rules: use only the workspace data provided; never invent metrics, quotes or sou
       maxTokens: 600,
     });
 
+  const started = Date.now();
   let attempt = await write();
   let verdict = await review(attempt.text);
   let attempts = 1;
-  if (verdict.score !== null && verdict.score < agent.minScore) {
+  // A redo is another write and review; skip it when slow providers already used most of the request's time.
+  const timeForRedo = Date.now() - started < REDO_BEFORE_MS;
+  if (verdict.score !== null && verdict.score < agent.minScore && timeForRedo) {
     const retry = await write(`A reviewer scored your previous attempt ${verdict.score}/10. Feedback: ${verdict.feedback}\nProduce an improved, complete version that fixes every point.`);
     const retryVerdict = await review(retry.text);
     attempts = 2;

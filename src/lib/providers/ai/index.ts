@@ -23,7 +23,8 @@ export interface AIProvider {
 }
 
 /** One provider call may take this long before the next provider is tried (the request itself has 300 s). */
-const PROVIDER_TIMEOUT_MS = 75_000;
+/** Longer answers get longer: 30 s plus ~30 ms per requested token, at most 2 minutes. */
+const providerTimeoutMs = (maxTokens = 2048) => Math.min(120_000, 30_000 + maxTokens * 30);
 function withTimeout<T>(p: Promise<T>, ms: number, name: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -79,21 +80,37 @@ class OpenAIProvider implements AIProvider {
 }
 
 /** Any OpenAI-compatible service from the catalog (Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI). */
+const GEMINI_BUSY_FALLBACK = "gemini-flash-lite-latest";
+
 class CompatProvider implements AIProvider {
   lastUsage: AIProvider["lastUsage"] = null;
   private client: OpenAI;
   constructor(public name: string, apiKey: string, public model: string, baseURL: string) {
-    this.client = new OpenAI({ apiKey, baseURL, defaultHeaders: name === "openrouter" ? { "HTTP-Referer": env().APP_URL ?? "https://viral-os-iota.vercel.app", "X-Title": "VIRAL OS" } : undefined });
+    this.client = new OpenAI({ apiKey, baseURL, maxRetries: 1, defaultHeaders: name === "openrouter" ? { "HTTP-Referer": env().APP_URL ?? "https://viral-os-iota.vercel.app", "X-Title": "VIRAL OS" } : undefined });
   }
   async generateText({ system, prompt, maxTokens = 4096 }: GenerateParams) {
-    const res = await this.client.chat.completions.create({
-      model: this.model,
-      max_tokens: maxTokens,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
-    });
+    const ask = (model: string) =>
+      this.client.chat.completions.create({
+        model,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: prompt },
+        ],
+      });
+    let res;
+    try {
+      res = await ask(this.model);
+    } catch (err) {
+      // Gemini's newest Flash model is often "experiencing high demand" (503); the Lite model usually answers.
+      const fallback = this.name === "gemini" && (err as { status?: number }).status === 503 && this.model !== GEMINI_BUSY_FALLBACK ? GEMINI_BUSY_FALLBACK : null;
+      if (!fallback) throw err;
+      try {
+        res = await ask(fallback);
+      } catch {
+        throw err; // report the original "busy" error, not the fallback's
+      }
+    }
     this.lastUsage = { inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null };
     const text = res.choices[0]?.message?.content ?? "";
     // Some open models think out loud in <think> tags before answering.
@@ -216,7 +233,7 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
   let lastStatus: number | undefined;
   for (const ai of await orderByHealth(providers)) {
     try {
-      const text = await withTimeout(ai.generateText(p), PROVIDER_TIMEOUT_MS, ai.name);
+      const text = await withTimeout(ai.generateText(p), providerTimeoutMs(p.maxTokens), ai.name);
       await meterCall(ai);
       await recordAIHealth(ai.name, true, { model: ai.model });
       if (failures.length) logger.warn("AI provider fallback used", { used: ai.name, failed: failures });

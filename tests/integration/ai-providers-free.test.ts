@@ -143,3 +143,20 @@ describe("AI provider health", () => {
     expect(res.text).toBe("recovered");
   });
 });
+
+describe("Gemini busy fallback", () => {
+  it("asks the Lite model when the Flash model is overloaded", async () => {
+    Object.assign(process.env, { AI_PROVIDER: "gemini", GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-flash-latest", GROQ_API_KEY: "", OPENROUTER_API_KEY: "" });
+    resetEnvCache();
+    const models: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(input instanceof Request ? await input.text() : init?.body ?? "{}"));
+      models.push(body.model);
+      if (body.model === "gemini-flash-latest") return json({ error: { code: 503, message: "This model is currently experiencing high demand." } }, 503);
+      return reply("lite answer");
+    });
+    const res = await generatePlain({ system: "s", prompt: "p" });
+    expect(res.text).toBe("lite answer");
+    expect(models.filter((m) => m === "gemini-flash-lite-latest")).toHaveLength(1);
+  });
+});
