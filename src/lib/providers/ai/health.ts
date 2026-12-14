@@ -10,9 +10,11 @@ import { logger } from "../../logger";
  */
 const KEY = "ai_provider_health";
 const BROKEN_FOR_MS = 6 * 3600_000;
+/** A provider that didn't answer in time is tried after the others for this long. */
+const SLOW_FOR_MS = 20 * 60_000;
 const CACHE_MS = 30_000;
 
-type Entry = { ok: boolean; error?: string; model?: string; at: string };
+type Entry = { ok: boolean; error?: string; model?: string; at: string; slow?: boolean };
 let cache: { at: number; value: Record<string, Entry> } | null = null;
 let enabledInTests = false;
 
@@ -52,7 +54,7 @@ export async function recordAIHealth(provider: string, ok: boolean, detail?: { e
   if (!active()) return;
   const current = (await loadAIHealth())[provider];
   // Only write when something changed (or a failure record is getting old), to keep calls fast.
-  if (current && current.ok === ok && (ok || Date.now() - Date.parse(current.at) < BROKEN_FOR_MS / 2)) return;
+  if (current && current.ok === ok && !current.slow && (ok || Date.now() - Date.parse(current.at) < BROKEN_FOR_MS / 2)) return;
   const entry: Entry = { ok, at: new Date().toISOString(), ...(detail?.error ? { error: detail.error.slice(0, 300) } : {}), ...(detail?.model ? { model: detail.model } : {}) };
   try {
     await serviceDb().execute(sql`
@@ -62,6 +64,29 @@ export async function recordAIHealth(provider: string, ok: boolean, detail?: { e
   } catch (err) {
     logger.warn("ai health: record failed", { err: (err as Error).message });
   }
+}
+
+/** The provider timed out: keep using it, but after the others, for a while. */
+export async function recordAISlow(provider: string, model?: string) {
+  if (!active()) return;
+  const current = (await loadAIHealth())[provider];
+  if (current && !current.ok && brokenReason({ [provider]: current }, provider)) return; // already known broken
+  if (current?.slow && Date.now() - Date.parse(current.at) < SLOW_FOR_MS / 2) return;
+  const entry: Entry = { ok: true, slow: true, at: new Date().toISOString(), ...(model ? { model } : {}) };
+  try {
+    await serviceDb().execute(sql`
+      insert into app_settings (key, value, updated_at) values (${KEY}, ${JSON.stringify({ [provider]: entry })}::jsonb, now())
+      on conflict (key) do update set value = app_settings.value || excluded.value, updated_at = now()`);
+    if (cache) cache.value = { ...cache.value, [provider]: entry };
+  } catch (err) {
+    logger.warn("ai health: record failed", { err: (err as Error).message });
+  }
+}
+
+/** True while a recent timeout puts this provider at the back of the queue. */
+export function isSlow(health: Record<string, Entry>, provider: string): boolean {
+  const e = health[provider];
+  return !!e?.slow && Date.now() - Date.parse(e.at) < SLOW_FOR_MS;
 }
 
 /** Forget a provider's record, e.g. after the owner saves a new key for it. */

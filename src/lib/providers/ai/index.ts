@@ -7,7 +7,7 @@ import { recordUsage } from "../../usage";
 import { logger } from "../../logger";
 import { GATEWAY_BASE_URL, gatewayCredential } from "./gateway";
 import { AI_PROVIDER_IDS, COMPAT_PROVIDERS } from "../../ai-catalog";
-import { brokenReason, isLastingFailure, loadAIHealth, recordAIHealth } from "./health";
+import { brokenReason, isLastingFailure, isSlow, loadAIHealth, recordAIHealth, recordAISlow } from "./health";
 import { browserAIContext } from "../../ai-context";
 import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
 import { enqueueRemoteJob, onlineRunner } from "../../services/runner";
@@ -23,11 +23,11 @@ export interface AIProvider {
 }
 
 /** One provider call may take this long before the next provider is tried (the request itself has 300 s). */
-const PROVIDER_TIMEOUT_MS = 100_000;
+const PROVIDER_TIMEOUT_MS = 75_000;
 function withTimeout<T>(p: Promise<T>, ms: number, name: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(`${name} didn't answer within ${Math.round(ms / 1000)} seconds`), { status: 504 })), ms);
+    timer = setTimeout(() => reject(Object.assign(new Error(`${name} didn't answer within ${Math.round(ms / 1000)} seconds`), { status: 504, timedOut: true })), ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
@@ -169,7 +169,9 @@ export function getAIProvider(): AIProvider {
 async function orderByHealth(providers: AIProvider[]): Promise<AIProvider[]> {
   const health = await loadAIHealth();
   const working = providers.filter((p) => !brokenReason(health, p.name));
-  return working.length ? working : providers;
+  const list = working.length ? working : providers;
+  // Providers that recently timed out go last, so one hanging provider doesn't stall every request.
+  return [...list.filter((p) => !isSlow(health, p.name)), ...list.filter((p) => isSlow(health, p.name))];
 }
 
 /** Configured providers without a recent lasting failure, and the broken ones with why. */
@@ -225,6 +227,7 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
       failures.push(`${ai.name} (${ai.model}): ${describeProviderError(err)}`);
       logger.error("AI provider call failed", { provider: ai.name, model: ai.model, error: describeProviderError(err) });
       if (isLastingFailure(err)) await recordAIHealth(ai.name, false, { error: describeProviderError(err), model: ai.model });
+      else if ((err as { timedOut?: boolean }).timedOut) await recordAISlow(ai.name, ai.model);
     }
   }
 
@@ -265,12 +268,13 @@ export async function testAIProviders() {
       try {
         const text = await Promise.race([
           ai.generateText({ system: "You are a connectivity check.", prompt: "Reply with the single word OK.", maxTokens: 64 }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("No answer within 30 seconds")), 30_000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(Object.assign(new Error("No answer within 30 seconds"), { timedOut: true })), 30_000)),
         ]);
         await recordAIHealth(ai.name, true, { model: ai.model });
         return { provider: ai.name, model: ai.model, primary: i === 0, ok: true, ms: Date.now() - started, reply: text.trim().slice(0, 40), error: null };
       } catch (err) {
         if (isLastingFailure(err)) await recordAIHealth(ai.name, false, { error: describeProviderError(err), model: ai.model });
+        else if ((err as { timedOut?: boolean }).timedOut) await recordAISlow(ai.name, ai.model);
         return { provider: ai.name, model: ai.model, primary: i === 0, ok: false, ms: Date.now() - started, reply: null, error: describeProviderError(err) };
       }
     }),

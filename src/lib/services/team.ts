@@ -103,6 +103,16 @@ const reviewSchema = z.object({
   feedback: z.string().default(""),
 });
 
+/** "SCORE: 8/10\nFEEDBACK: ..." (or close to it) from a reviewer that answered in plain text. */
+export function parsePlainVerdict(text: string): { score: number; feedback: string } | null {
+  const m = /score\W{0,5}(\d{1,2}(?:\.\d)?)\s*(?:\/\s*10)?/i.exec(text);
+  if (!m) return null;
+  const score = Number(m[1]);
+  if (!Number.isFinite(score) || score < 0 || score > 10) return null;
+  const fb = /feedback\W{0,3}([\s\S]+)/i.exec(text)?.[1]?.trim() ?? text.replace(m[0], "").trim();
+  return { score, feedback: fb.slice(0, 1000) };
+}
+
 /** Day-level date so a prompt stays identical while the on-device model answers it (see browser-ai). */
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -167,10 +177,23 @@ Rules: use only the workspace data provided; never invent metrics, quotes or sou
       return { score: data.score, feedback: data.feedback };
     } catch (err) {
       if (err instanceof BrowserAIRequiredError) throw err;
-      // The reviewer couldn't produce a score (e.g. a small model returned invalid JSON): keep the work.
-      logger.warn("team: review failed", { agentId: agent.id, err: (err as Error).message });
-      return { score: null, feedback: "The automatic review couldn't score this result. Check it yourself before using it." };
+      logger.warn("team: structured review failed, trying plain text", { agentId: agent.id, err: (err as Error).message });
     }
+    // Free models often break JSON. A plain-text verdict with a fixed first line is much easier for them.
+    try {
+      const plain = await generatePlain({
+        system: "You are a strict quality reviewer on an AI team. Score the work 0-10 against the task and pass criteria. 9-10 excellent, 7-8 good, 4-6 partial, 0-3 unusable. Penalise invented numbers.",
+        prompt: `Task:\n${task}\n\nPass criteria:\n${criteria}\n\nWork to review:\n${output.slice(0, 12000)}\n\nAnswer in exactly this format:\nSCORE: <number 0-10>\nFEEDBACK: <two or three concrete sentences>`,
+        maxTokens: 400,
+      });
+      const verdict = parsePlainVerdict(plain.text);
+      if (verdict) return verdict;
+    } catch (err) {
+      if (err instanceof BrowserAIRequiredError) throw err;
+      logger.warn("team: review failed", { agentId: agent.id, err: (err as Error).message });
+    }
+    // The reviewer couldn't produce a score at all: keep the work, unapproved.
+    return { score: null, feedback: "The automatic review couldn't score this result. Check it yourself before using it." };
   };
   const reviewCall = (output: string) =>
     generateStructured(reviewSchema, {

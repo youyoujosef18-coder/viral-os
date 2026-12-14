@@ -132,3 +132,13 @@ describe("upkeep without a worker", () => {
     expect(adapter.calls).toEqual(["publish"]);
   });
 });
+
+describe("plain-text review verdicts", () => {
+  it("reads the score and feedback from a reviewer that answered in plain text", async () => {
+    const { parsePlainVerdict } = await import("@/lib/services/team");
+    expect(parsePlainVerdict("SCORE: 8\nFEEDBACK: Specific and grounded.")).toEqual({ score: 8, feedback: "Specific and grounded." });
+    expect(parsePlainVerdict("**Score:** 6/10\n**Feedback:** Needs data.")).toEqual({ score: 6, feedback: "Needs data." });
+    expect(parsePlainVerdict("Looks fine to me")).toBeNull();
+    expect(parsePlainVerdict("SCORE: 42")).toBeNull();
+  });
+});

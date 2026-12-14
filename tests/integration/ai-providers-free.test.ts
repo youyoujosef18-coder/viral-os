@@ -111,6 +111,26 @@ describe("AI provider health", () => {
     expect((await getWorkingAIProviders()).broken).toEqual([]);
   });
 
+  it("tries a provider that recently timed out after the others, until it answers again", async () => {
+    const { enableAIHealthForTests, recordAISlow, loadAIHealth, isSlow } = await import("@/lib/providers/ai/health");
+    enableAIHealthForTests(true);
+    Object.assign(process.env, { AI_PROVIDER: "gemini", GEMINI_API_KEY: "g", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "" });
+    resetEnvCache();
+    await recordAISlow("gemini", "gemini-flash-latest");
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      calls.push(String(input instanceof Request ? input.url : input));
+      return reply("fast answer");
+    });
+    const res = await generatePlain({ system: "s", prompt: "p" });
+    expect(res.provider).toBe("groq");
+    expect(calls.some((u) => u.includes("googleapis"))).toBe(false);
+    // Still listed as working: it's slow, not broken.
+    const { getWorkingAIProviders } = await import("@/lib/providers/ai");
+    expect((await getWorkingAIProviders()).working.map((w) => w.name)).toContain("gemini");
+    expect(isSlow(await loadAIHealth(), "gemini")).toBe(true);
+  });
+
   it("still tries every provider when all of them are marked broken", async () => {
     const { enableAIHealthForTests, recordAIHealth } = await import("@/lib/providers/ai/health");
     enableAIHealthForTests(true);
