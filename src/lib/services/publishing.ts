@@ -1,9 +1,10 @@
-import { displayName, isPaused, withFooter } from "../account-settings";
+import { displayName, isPaused, withFooter, type AccountSettings } from "../account-settings";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { serviceDb, schema, withUser } from "../db/client";
 import { storage } from "../storage";
 import { getAdapter } from "../providers/platforms";
+import { uploadPostPublish } from "../providers/platforms/upload-post";
 import { ProviderError } from "../providers/http";
 import type { MediaSource, Platform, PublishInput, PublishOutcome } from "../providers/platforms/types";
 import { getValidAccessToken, markConnectionError } from "./connections";
@@ -435,7 +436,14 @@ async function processTargetUnmetered(targetId: string, mode: "publish" | "poll"
       },
     };
 
-    const outcome: PublishOutcome = mode === "poll" ? await adapter.checkStatus(input) : await adapter.publish(input);
+    // TikTok accounts set to post through Upload-Post (a TikTok-approved app) skip VIRAL OS's own TikTok app.
+    const tiktokSettings = (conn.settings as AccountSettings | null)?.posting?.tiktok;
+    const viaUploadPost = t.platform === "tiktok" && (tiktokSettings?.via === "upload-post" || (currentRef as { via?: string } | null)?.via === "upload-post");
+    const outcome: PublishOutcome = viaUploadPost
+      ? await uploadPostPublish(input, tiktokSettings?.uploadPostProfile ?? "")
+      : mode === "poll"
+        ? await adapter.checkStatus(input)
+        : await adapter.publish(input);
     return await applyOutcome(t, outcome, post?.title ?? "Post");
   } catch (err) {
     return await applyFailure(t, err);

@@ -289,3 +289,62 @@ describe("token management", () => {
     expect(notes[0].title).toMatch(/reconnected/);
   });
 });
+
+describe("TikTok through Upload-Post", () => {
+  it("sends the video link with the caption, hashtags and visibility, then confirms from the status endpoint", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { uploadPostPublish } = await import("@/lib/providers/platforms/upload-post");
+    const prev = process.env.UPLOAD_POST_API_KEY;
+    process.env.UPLOAD_POST_API_KEY = "up-key";
+    resetEnvCache();
+    try {
+      let status = { status: "processing", results: [{ platform: "tiktok", status: "processing" }] } as Record<string, unknown>;
+      const calls = mockFetch((c) => {
+        if (c.url.endsWith("/api/upload")) return json({ success: true, request_id: "req_1" });
+        if (c.url.includes("/api/uploadposts/status?request_id=req_1")) return json(status);
+        throw new Error(`unexpected ${c.url}`);
+      });
+      const inp = input({ privacy: "PUBLIC_TO_EVERYONE", options: { disableDuet: true } });
+      const first = await uploadPostPublish(inp, "joe");
+      expect(first).toMatchObject({ state: "processing", uploadRef: { via: "upload-post", requestId: "req_1" } });
+      const up = calls[0];
+      expect(up.headers.authorization).toBe("Apikey up-key");
+      const form = up.body as FormData;
+      expect(form.get("user")).toBe("joe");
+      expect(form.getAll("platform[]")).toEqual(["tiktok"]);
+      expect(form.get("title")).toBe("Caption #a #b");
+      expect(form.get("privacy_level")).toBe("PUBLIC_TO_EVERYONE");
+      expect(form.get("disable_duet")).toBe("true");
+      expect(form.get("video")).toBe("https://cdn.test/media.mp4");
+      // Still processing, then published.
+      expect((await uploadPostPublish(inp, "joe")).state).toBe("processing");
+      status = { status: "completed", results: [{ platform: "tiktok", success: true, post_url: "https://www.tiktok.com/@joe/video/123", platform_post_id: "123" }] };
+      expect(await uploadPostPublish(inp, "joe")).toMatchObject({ state: "published", providerPostId: "123", url: "https://www.tiktok.com/@joe/video/123" });
+      // Only one upload was sent.
+      expect(calls.filter((c) => c.url.endsWith("/api/upload"))).toHaveLength(1);
+    } finally {
+      process.env.UPLOAD_POST_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+
+  it("reports a failed post and a missing key or profile as needing the user", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { uploadPostPublish } = await import("@/lib/providers/platforms/upload-post");
+    const prev = process.env.UPLOAD_POST_API_KEY;
+    delete process.env.UPLOAD_POST_API_KEY;
+    resetEnvCache();
+    try {
+      expect(await uploadPostPublish(input(), "joe").catch((e) => e.opts)).toMatchObject({ userAction: true, code: "upload_post_not_configured" });
+      process.env.UPLOAD_POST_API_KEY = "k";
+      resetEnvCache();
+      expect(await uploadPostPublish(input(), "").catch((e) => e.opts)).toMatchObject({ userAction: true, code: "upload_post_profile_missing" });
+      mockFetch(() => json({ status: "completed", results: [{ platform: "tiktok", success: false, message: "tiktok_privacy_unavailable" }] }));
+      const err = await uploadPostPublish(input({ uploadRef: { via: "upload-post", requestId: "r" } }), "joe").catch((e) => e);
+      expect(err.message).toContain("tiktok_privacy_unavailable");
+    } finally {
+      process.env.UPLOAD_POST_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+});

@@ -46,6 +46,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "GOOGLE_CLIENT_SECRET", label: "Google OAuth client secret", group: "YouTube", secret: true, help: "From the same OAuth client." },
   { key: "TIKTOK_CLIENT_KEY", label: "TikTok client key", group: "TikTok", secret: false, help: "developers.tiktok.com → your app." },
   { key: "TIKTOK_CLIENT_SECRET", label: "TikTok client secret", group: "TikTok", secret: true, help: "From the same TikTok app." },
+  { key: "UPLOAD_POST_API_KEY", label: "Upload-Post API key", group: "TikTok", secret: true, help: "Optional. Publishes TikTok posts publicly on schedule through Upload-Post's TikTok-approved app (paid plan needed for TikTok). upload-post.com → API Keys. Then choose it per account in Settings → Connections → Account settings." },
   { key: "INSTAGRAM_APP_ID", label: "Instagram app ID", group: "Instagram", secret: false, help: "developers.facebook.com → your app." },
   { key: "INSTAGRAM_APP_SECRET", label: "Instagram app secret", group: "Instagram", secret: true, help: "From the same Meta app." },
   { key: "REDIS_URL", label: "Redis URL", group: "Background queue", secret: true, help: "e.g. from Upstash (rediss://…). Also set it on the worker host." },

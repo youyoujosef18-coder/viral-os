@@ -23,7 +23,18 @@ export const accountSettingsSchema = z.object({
       /** Appended to every caption posted to this account (e.g. links, a sign-off). */
       captionFooter: z.string().max(500).optional(),
       youtube: z.object({ categoryId: z.string().regex(/^\d{1,3}$/).optional(), madeForKids: z.boolean().optional() }).optional(),
-      tiktok: z.object({ disableComment: z.boolean().optional(), disableDuet: z.boolean().optional(), disableStitch: z.boolean().optional(), isAiGenerated: z.boolean().optional() }).optional(),
+      tiktok: z
+        .object({
+          disableComment: z.boolean().optional(),
+          disableDuet: z.boolean().optional(),
+          disableStitch: z.boolean().optional(),
+          isAiGenerated: z.boolean().optional(),
+          /** How posts reach TikTok: VIRAL OS's own TikTok app (inbox drafts until it's audited) or Upload-Post. */
+          via: z.enum(["app", "upload-post"]).optional(),
+          /** The Upload-Post profile ("user") this TikTok account is connected to. */
+          uploadPostProfile: z.string().trim().max(100).optional(),
+        })
+        .optional(),
       instagram: z.object({ shareToFeed: z.boolean().optional() }).optional(),
     })
     .optional(),
