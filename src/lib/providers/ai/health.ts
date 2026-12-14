@@ -53,6 +53,8 @@ export async function loadAIHealth(): Promise<Record<string, Entry>> {
 export async function recordAIHealth(provider: string, ok: boolean, detail?: { error?: string; model?: string }) {
   if (!active()) return;
   const current = (await loadAIHealth())[provider];
+  // One answer doesn't undo a recent timeout: a provider that hangs now and then stays at the back for a while.
+  if (ok && current?.slow && Date.now() - Date.parse(current.at) < SLOW_FOR_MS) return;
   // Only write when something changed (or a failure record is getting old), to keep calls fast.
   if (current && current.ok === ok && !current.slow && (ok || Date.now() - Date.parse(current.at) < BROKEN_FOR_MS / 2)) return;
   const entry: Entry = { ok, at: new Date().toISOString(), ...(detail?.error ? { error: detail.error.slice(0, 300) } : {}), ...(detail?.model ? { model: detail.model } : {}) };
