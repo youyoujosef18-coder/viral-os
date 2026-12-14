@@ -72,9 +72,19 @@ export function segmentsInRange(segments: Segment[], start: number, end: number)
     .map((s) => ({ start: Math.max(0, s.start - start), end: Math.min(end, s.end) - start, text: s.text }));
 }
 
-export function isTranscriptionConfigured() {
-  return !!env().OPENAI_API_KEY;
+/** Whisper through OpenAI, or through Groq (free tier, whisper-large-v3-turbo) when only a Groq key is set. */
+export function transcriptionProvider(): "openai" | "groq" | null {
+  const e = env();
+  if (e.OPENAI_API_KEY) return "openai";
+  if (e.GROQ_API_KEY) return "groq";
+  return null;
 }
+
+export function isTranscriptionConfigured() {
+  return transcriptionProvider() !== null;
+}
+
+const NOT_CONFIGURED = "Set OPENAI_API_KEY or a free GROQ_API_KEY to transcribe audio, or upload an .srt/.vtt caption file.";
 
 // Whisper API upload limit is 25 MB. 32 kbps mono MP3 ≈ 14 MB/hour, so 20-minute chunks stay well under it.
 const CHUNK_SECONDS = 20 * 60;
@@ -87,11 +97,15 @@ export function setTranscriberForTests(fn: TranscribeFn | null) {
 
 async function openAITranscribe(audio: Buffer, filename: string): Promise<Segment[]> {
   const e = env();
-  if (!e.OPENAI_API_KEY) throw new NotConfiguredError("Automatic transcription", "Set OPENAI_API_KEY to transcribe audio, or upload an .srt/.vtt caption file.");
-  const client = new OpenAI({ apiKey: e.OPENAI_API_KEY, baseURL: e.OPENAI_BASE_URL });
+  const provider = transcriptionProvider();
+  if (!provider) throw new NotConfiguredError("Automatic transcription", NOT_CONFIGURED);
+  const client =
+    provider === "openai"
+      ? new OpenAI({ apiKey: e.OPENAI_API_KEY, baseURL: e.OPENAI_BASE_URL, maxRetries: 2 })
+      : new OpenAI({ apiKey: e.GROQ_API_KEY, baseURL: "https://api.groq.com/openai/v1", maxRetries: 2 });
   const res = (await client.audio.transcriptions.create({
     file: await toFile(audio, filename, { type: "audio/mpeg" }),
-    model: process.env.OPENAI_TRANSCRIBE_MODEL || "whisper-1",
+    model: provider === "openai" ? process.env.OPENAI_TRANSCRIBE_MODEL || "whisper-1" : process.env.GROQ_TRANSCRIBE_MODEL || "whisper-large-v3-turbo",
     response_format: "verbose_json",
     timestamp_granularities: ["segment"],
   })) as unknown as { segments?: { start: number; end: number; text: string }[] };
@@ -105,7 +119,7 @@ async function openAITranscribe(audio: Buffer, filename: string): Promise<Segmen
 export async function transcribeFile(inputPath: string, durationSeconds: number): Promise<Segment[]> {
   const transcribe = (testTranscriber && env().NODE_ENV === "test" ? testTranscriber : null) ?? openAITranscribe;
   if (transcribe === openAITranscribe && !isTranscriptionConfigured()) {
-    throw new NotConfiguredError("Automatic transcription", "Set OPENAI_API_KEY to transcribe audio, or upload an .srt/.vtt caption file.");
+    throw new NotConfiguredError("Automatic transcription", NOT_CONFIGURED);
   }
   const dir = await mkdtemp(path.join(tmpdir(), "vos-stt-"));
   try {

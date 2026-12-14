@@ -876,6 +876,10 @@ export const clipJobs = pgTable(
     userId: userId(),
     /** upload: a file in the media library | youtube: a YouTube video read only through the official APIs */
     sourceType: text("source_type").notNull().default("upload"),
+    /** Which clipping engine ran the job: native | youtube | openshorts (see src/lib/clipping/engines). */
+    engine: text("engine").notNull().default("native"),
+    /** Engine bookkeeping (e.g. the external job id); never sent to the browser. */
+    engineRef: jsonb("engine_ref").$type<Record<string, unknown>>(),
     youtubeVideoId: text("youtube_video_id"),
     sourceAssetId: uuid("source_asset_id").references(() => mediaAssets.id, { onDelete: "set null" }),
     projectId: uuid("project_id").references(() => contentProjects.id, { onDelete: "set null" }),

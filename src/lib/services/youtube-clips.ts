@@ -7,7 +7,6 @@ import { ProviderError } from "../providers/http";
 import { youtubeClipData, YOUTUBE_CAPTION_SCOPE, type ClipVideoDetails } from "../providers/platforms/youtube";
 import { isAIConfigured } from "../providers/ai";
 import { parseCaptions, segmentsInRange, type Segment } from "../clipping/transcript";
-import { DEFAULT_RENDER } from "../clipping/render";
 import { commentMentions, findYouTubeCandidates, parseChapters, parseRetention, parseYouTubeId, selectTop, type Chapter, type Mention, type RetentionPoint } from "../clipping/youtube-moments";
 import { getValidAccessToken } from "./connections";
 import { notify } from "./notifications";
@@ -35,13 +34,13 @@ export const youtubeClipInputSchema = z
     projectId: z.string().uuid().nullable().optional(),
     minSeconds: z.number().min(5).max(170).default(15),
     maxSeconds: z.number().min(8).max(180).default(60),
-    count: z.number().int().min(1).max(12).default(5),
+    count: z.number().int().min(1).max(20).default(5),
     /** youtube: caption track of your own video (captions.download); captions: an .srt/.vtt you supply; none */
     transcriptMode: z.enum(["youtube", "captions", "none"]).default("none"),
     captionsText: z.string().max(2_000_000).optional(),
     /** Pages of up to 100 comments read for timestamps (1 quota unit each). */
     commentPages: z.number().int().min(0).max(10).default(3),
-    render: renderSettingsSchema.default(DEFAULT_RENDER),
+    render: renderSettingsSchema.default(() => renderSettingsSchema.parse({})),
   })
   .refine((v) => v.maxSeconds >= v.minSeconds + 3, { message: "Maximum length must be at least 3 seconds longer than the minimum", path: ["maxSeconds"] })
   .refine((v) => v.transcriptMode !== "captions" || !!v.captionsText?.trim(), { message: "Attach an .srt or .vtt file, or choose another transcript option", path: ["captionsText"] });
@@ -154,6 +153,7 @@ export async function createYouTubeClipJob(userId: string, raw: unknown) {
       .values({
         userId,
         sourceType: "youtube",
+        engine: "youtube",
         youtubeVideoId: videoId,
         projectId: projectId ?? null,
         settings,

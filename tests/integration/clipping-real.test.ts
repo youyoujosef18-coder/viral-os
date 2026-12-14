@@ -287,7 +287,7 @@ describe.skipIf(!haveFixtures)("clipping real videos", () => {
     await expect(createClipJob(user.id, { assetId: src.id, transcriptMode: "captions" })).rejects.toThrow();
     await expect(createClipJob(user.id, { assetId: src.id, transcriptMode: "captions", captionsText: "not captions" })).rejects.toThrow(/No timed captions/);
     await expect(createClipJob(user.id, { assetId: src.id, minSeconds: 30, maxSeconds: 31 })).rejects.toThrow();
-    await expect(createClipJob(user.id, { assetId: src.id, transcriptMode: "auto" })).rejects.toThrow(/OPENAI_API_KEY/);
+    await expect(createClipJob(user.id, { assetId: src.id, transcriptMode: "auto" })).rejects.toThrow(/OpenAI key or a free Groq key/);
     const img = await saveUpload(user.id, { name: "x.png", type: "image/png", buffer: await sharp({ create: { width: 10, height: 10, channels: 3, background: "#000" } }).png().toBuffer() });
     await expect(createClipJob(user.id, { assetId: img.id })).rejects.toThrow(/video/);
     void writeFile;

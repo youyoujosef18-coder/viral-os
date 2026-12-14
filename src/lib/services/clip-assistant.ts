@@ -24,7 +24,7 @@ const aiActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("clip_video"),
     assetId: s.min(1),
-    count: num.int().min(1).max(12).default(5),
+    count: num.int().min(1).max(20).default(5),
     minSeconds: num.min(5).max(170).default(15),
     maxSeconds: num.min(8).max(180).default(60),
     transcript: z.enum(["auto", "none"]).default("none"),
@@ -34,7 +34,7 @@ const aiActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("clip_youtube"),
     url: s.min(1).max(500),
-    count: num.int().min(1).max(12).default(5),
+    count: num.int().min(1).max(20).default(5),
     minSeconds: num.min(5).max(170).default(15),
     maxSeconds: num.min(8).max(180).default(60),
   }),
@@ -132,7 +132,7 @@ export function clipContextText(ws: Workspace) {
 
 const SYSTEM = `You are the Clip Producer on the creator's AI team in VIRAL OS. You run Clip Studio: you turn long videos into short clips, then polish, render and hand them to the Publishing Center.
 You can propose these actions:
-- clip_video: start a clip job on a video from the media library (count 1-12 clips, minSeconds/maxSeconds per clip, transcript "auto" or "none", aspect 9:16 / 1:1 / 16:9, burned-in captions on or off).
+- clip_video: start a clip job on a video from the media library (count 1-20 clips, minSeconds/maxSeconds per clip, transcript "auto" or "none", aspect 9:16 / 1:1 / 16:9, burned-in captions on or off).
 - clip_youtube: start a clip job from a YouTube link (clips play in YouTube's player; nothing is downloaded).
 - edit_clip: change a clip's title, hook, caption, hashtags or start/end (seconds). Leave a field null to keep it. Changing start/end re-renders the clip.
 - render_clip: render (or re-render) a clip into a video file.

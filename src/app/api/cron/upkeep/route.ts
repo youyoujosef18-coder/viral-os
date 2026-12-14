@@ -20,5 +20,5 @@ export async function GET(req: NextRequest) {
     : (req.headers.get("user-agent") ?? "").startsWith("vercel-cron");
   if (!ok) return NextResponse.json({ error: { code: "forbidden", message: "Forbidden" } }, { status: 403 });
   if (!(await claimUpkeep(30))) return NextResponse.json({ ok: true, skipped: "ran recently" });
-  return NextResponse.json({ ok: true, ...(await runUpkeep()) });
+  return NextResponse.json({ ok: true, ...(await runUpkeep({ clipBudgetMs: 200_000 })) });
 }

@@ -20,6 +20,9 @@ const nextConfig: NextConfig = {
     "/api/v1/analyses": ["./node_modules/@ffmpeg-installer/linux-x64/ffmpeg", "./node_modules/@ffprobe-installer/linux-x64/ffprobe"],
     "/api/v1/integrations": ["./node_modules/@ffprobe-installer/linux-x64/ffprobe"],
     "/api/v1/clips/jobs": ["./node_modules/@ffprobe-installer/linux-x64/ffprobe"],
+    // Clip processing without a worker: analysis and rendering run in these functions.
+    "/api/v1/clips/process": ["./node_modules/@ffmpeg-installer/linux-x64/ffmpeg", "./node_modules/@ffprobe-installer/linux-x64/ffprobe", "./public/fonts/**"],
+    "/api/cron/upkeep": ["./node_modules/@ffmpeg-installer/linux-x64/ffmpeg", "./node_modules/@ffprobe-installer/linux-x64/ffprobe", "./public/fonts/**"],
   },
   turbopack: {
     rules: {

@@ -7,6 +7,7 @@ import { dispatchScheduledWorkflows } from "./automation";
 import { syncConnection } from "./analytics";
 import { runDueTeamTasks } from "./team";
 import { stepAnyJob } from "./publisher-bulk";
+import { processClipWork } from "./clipping";
 
 /**
  * Background upkeep without a separate worker: publishes due posts, starts scheduled automations, keeps
@@ -32,10 +33,10 @@ export async function claimUpkeep(minIntervalSeconds = MIN_INTERVAL_SECONDS): Pr
   return (rows as unknown as unknown[]).length > 0;
 }
 
-export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; bulkSteps?: number; errors: string[] };
+export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; bulkSteps?: number; clips?: { jobs: number; renders: number; pending: number }; errors: string[] };
 
 /** `onlyUserId` limits publishing to one user's posts (tests share one database). */
-export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<UpkeepResult> {
+export async function runUpkeep(opts: { onlyUserId?: string; clipBudgetMs?: number } = {}): Promise<UpkeepResult> {
   const started = Date.now();
   const left = () => BUDGET_MS - (Date.now() - started);
   const result: UpkeepResult = { posts: 0, workflows: 0, synced: 0, teamTasks: 0, errors: [] };
@@ -90,6 +91,15 @@ export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<Upk
   if (!opts.onlyUserId) {
     await step("bulk", async () => {
       if (Date.now() - started < 90_000) result.bulkSteps = await stepAnyJob();
+    });
+  }
+
+  // Clip jobs keep going with Clip Studio closed (daily cron only: FFmpeg work needs the whole function).
+  if (opts.clipBudgetMs) {
+    await step("clips", async () => {
+      // The cron function has 300 s in all; leave a margin for the reply.
+      const budget = Math.min(opts.clipBudgetMs!, 270_000 - (Date.now() - started));
+      if (budget > 120_000) result.clips = await processClipWork({ budgetMs: budget });
     });
   }
 

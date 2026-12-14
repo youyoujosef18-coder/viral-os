@@ -82,6 +82,10 @@ const schema = z.object({
   LIME_SOCIAL_API_KEY: optional,
   /** Zernio (zernio.com): first 2 accounts free with unlimited posts; publishes to TikTok publicly through its TikTok app. */
   ZERNIO_API_KEY: optional,
+  /** OpenShorts (github.com/mutonby/openshorts) instance for the external clipping engine, e.g. https://clips.example.com. */
+  OPENSHORTS_URL: optional,
+  /** Bearer key for a hosted OpenShorts account (osk_...); self-hosted instances need none. */
+  OPENSHORTS_API_KEY: optional,
 
   INSTAGRAM_APP_ID: optional,
   INSTAGRAM_APP_SECRET: optional,

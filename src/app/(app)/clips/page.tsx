@@ -12,19 +12,35 @@ import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, He
 import { StatusBadge } from "@/components/ui/domain";
 import { MediaPicker } from "@/components/ui/media-picker";
 import { ClipChat } from "@/components/clips/clip-chat";
+import { StudioDashboard, useClipProcessing } from "@/components/clips/studio-dashboard";
 import { cn, fmtDate, fmtRelative } from "@/lib/client/utils";
 
 type Capabilities = { transcription: boolean; ai: boolean; ffmpeg: boolean; queue: boolean; youtube: { apiKey: boolean; channels: { id: string; name: string | null; captions: boolean }[]; captionScopeRequested: boolean } };
 type JobSummary = { id: string; sourceType: string; youtubeVideoId: string | null; status: string; progress: number; stage: string | null; sourceFilename: string; transcriptSource: string; error: string | null; createdAt: string; clipCount: number; readyCount: number };
-type RenderSettings = { aspect: "9:16" | "1:1" | "16:9"; reframe: "auto" | "crop" | "blur" | "fit"; focusX: number; quality: "720p" | "1080p"; captions: boolean; captionStyle: "bold" | "highlight" | "minimal"; uppercase: boolean; normalizeAudio: boolean };
+type RenderSettings = { aspect: "9:16" | "1:1" | "16:9"; reframe: "auto" | "crop" | "blur" | "fit"; focusX: number; quality: "720p" | "1080p"; mode: "fast" | "balanced" | "high"; fps: 24 | 30 | 60; captions: boolean; captionStyle: "bold" | "highlight" | "karaoke" | "boxed" | "minimal"; font: "DejaVu Sans" | "Anton" | "Montserrat"; textColor: string; accentColor: string; position: "bottom" | "middle" | "top"; uppercase: boolean; normalizeAudio: boolean };
+type Engine = { id: string; name: string; kind: "builtin" | "external"; sources: string[]; capabilities: string[]; ready: boolean; note: string | null; health: { ok: boolean; detail: string } | null };
+const DEFAULT_RENDER: RenderSettings = { aspect: "9:16", reframe: "auto", focusX: 0.5, quality: "720p", mode: "balanced", fps: 30, captions: true, captionStyle: "bold", font: "DejaVu Sans", textColor: "#FFFFFF", accentColor: "#FFE500", position: "bottom", uppercase: true, normalizeAudio: true };
+/** "0:30-1:05" lines → ranges in seconds; null when a line can't be read. */
+function parseRanges(text: string): { start: number; end: number }[] | null {
+  const out: { start: number; end: number }[] = [];
+  for (const line of text.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
+    const m = /^(\S+)\s*(?:-|–|to)\s*(\S+)$/.exec(line);
+    const a = m ? parseTimeInput(m[1]) : null, b = m ? parseTimeInput(m[2]) : null;
+    if (a === null || b === null || b <= a) return null;
+    out.push({ start: a, end: b });
+  }
+  return out;
+}
 type Clip = { id: string; rank: number; startSec: number; endSec: number; title: string; hook: string | null; caption: string; hashtags: string[]; transcript: string; computedScore: number; scoreBreakdown: Record<string, { value: number; weight: number; detail: string }>; aiScore: number | null; aiReason: string | null; status: string; renderSettings: RenderSettings; assetId: string | null; thumbnailAssetId: string | null; renderInfo: { width: number; height: number; duration: number; reframe: string; captions: boolean } | null; error: string | null };
 type YtSource = { provider: "youtube"; videoId: string; title: string; channelTitle: string; duration: number; embeddable: boolean; owned: boolean; quotaUnits: number };
 type YtSignals = { kind: "youtube"; chapters: { start: number; end: number; title: string }[]; mentions: { t: number; weight: number }[]; retention: { ratio: number; watch: number; relative: number | null }[] | null };
 type JobDetail = { id: string; sourceType: string; youtubeVideoId: string | null; status: string; progress: number; stage: string | null; error: string | null; transcriptSource: string; transcript: { start: number; end: number; text: string }[] | null; notes: string[]; source: ({ duration: number; width: number; height: number; filename: string } & Partial<YtSource>) | null; signals: ({ loudness: { t: number; db: number }[]; silences: { start: number; end: number }[]; cuts: number[]; kind?: undefined } | YtSignals) | null; settings: Record<string, unknown>; sourceAsset: { id: string; filename: string } | null; createdAt: string; finishedAt: string | null; clips: Clip[] };
 
 const ACTIVE = ["queued", "analyzing", "transcribing", "scoring", "rendering"];
+/** Clip cards and forms announce new work so the page starts processing it. */
+const announceWork = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event("clips:work")); };
 const fmtT = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
-const LENGTHS: Record<string, [number, number]> = { short: [15, 30], medium: [30, 60], long: [60, 90], custom: [15, 60] };
+const LENGTHS: Record<string, [number, number]> = { short: [15, 30], medium: [30, 60], long: [60, 90], custom: [15, 60], "15": [10, 15], "30": [20, 30], "45": [30, 45], "60": [40, 60], "90": [60, 90] };
 const FACTOR: Record<string, string> = { energy: "Energy", hook: "Opening strength", speech: "Speech pace", pacing: "Visual pacing", completeness: "Complete thought", silence: "Little dead air", retention: "Audience retention", community: "Viewer timestamps", structure: "Chapter fit" };
 const fmtS = (s: number) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60); return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`; };
 /** "1:02:03", "2:15" or "135" → seconds; null when it isn't a time. */
@@ -51,6 +67,9 @@ export default function ClipsPage() {
   }
   const list = useApiQuery<{ jobs: JobSummary[]; capabilities: Capabilities }>(["clip-jobs"], "/api/v1/clips/jobs", { refetchInterval: 4000 });
   const caps = list.data?.capabilities;
+  const engines = useApiQuery<{ engines: Engine[] }>(["clip-engines"], "/api/v1/clips/engines");
+  const activeJobs = (list.data?.jobs ?? []).filter((j) => ACTIVE.includes(j.status)).length;
+  const processing = useClipProcessing(activeJobs);
   const select = (id: string | null) => {
     setJobId(id);
     router.replace(id ? `/clips?job=${id}` : "/clips");
@@ -62,6 +81,7 @@ export default function ClipsPage() {
       {caps && !caps.ffmpeg && (
         <Panel className="mb-4 flex gap-3 border-warning/30 bg-warning/5 p-4 text-[13px]"><AlertTriangle className="size-5 shrink-0 text-warning" /><p className="text-muted">ffmpeg isn&apos;t installed on this server, so clipping can&apos;t run here. The worker image (Dockerfile.worker) includes it; clip jobs run on the worker.</p></Panel>
       )}
+      <StudioDashboard processing={processing} />
       <ClipChat onOpenJob={(id) => select(id)} />
       <div className="grid gap-5 xl:grid-cols-[300px_1fr]">
         <Panel as="div" className="h-fit p-2">
@@ -79,13 +99,13 @@ export default function ClipsPage() {
             </ul>
           )}
         </Panel>
-        <div className="min-w-0">{jobId ? <JobView key={jobId} id={jobId} onDeleted={() => select(null)} /> : <NewJob caps={caps} onCreated={(id) => select(id)} />}</div>
+        <div className="min-w-0">{jobId ? <JobView key={jobId} id={jobId} onDeleted={() => select(null)} /> : <NewJob caps={caps} engines={engines.data?.engines ?? []} onCreated={(id) => { announceWork(); select(id); }} />}</div>
       </div>
     </div>
   );
 }
 
-function NewJob({ caps, onCreated }: { caps?: Capabilities; onCreated: (id: string) => void }) {
+function NewJob({ caps, engines, onCreated }: { caps?: Capabilities; engines: Engine[]; onCreated: (id: string) => void }) {
   const [source, setSource] = React.useState<"file" | "youtube">("file");
   return (
     <div className="space-y-3">
@@ -94,25 +114,37 @@ function NewJob({ caps, onCreated }: { caps?: Capabilities; onCreated: (id: stri
           <button key={v} type="button" role="radio" aria-checked={source === v} onClick={() => setSource(v)} className={cn("flex items-center gap-1.5 rounded px-3 py-1.5 text-[13px]", source === v ? "bg-raised font-medium" : "text-muted hover:text-fg")}><Icon className="size-4" />{l}</button>
         ))}
       </div>
-      {source === "file" ? <FileJobForm caps={caps} onCreated={onCreated} /> : <YouTubeJobForm caps={caps} onCreated={onCreated} />}
+      {source === "file" ? <FileJobForm caps={caps} engines={engines} onCreated={onCreated} /> : <YouTubeJobForm caps={caps} onCreated={onCreated} />}
     </div>
   );
 }
 
-function FileJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (id: string) => void }) {
+function FileJobForm({ caps, engines, onCreated }: { caps?: Capabilities; engines: Engine[]; onCreated: (id: string) => void }) {
   const [assetId, setAssetId] = React.useState<string | null>(null);
-  const [length, setLength] = React.useState("short");
+  const [length, setLength] = React.useState("30");
   const [custom, setCustom] = React.useState({ min: 15, max: 45 });
   const [count, setCount] = React.useState(5);
+  const [countChoice, setCountChoice] = React.useState("5");
+  const [focus, setFocus] = React.useState<"auto" | "engaging" | "educational" | "funny" | "emotional" | "hooks" | "manual">("auto");
+  const [rangesText, setRangesText] = React.useState("");
+  const [engine, setEngine] = React.useState("native");
+  const [importUrl, setImportUrl] = React.useState("");
+  const external = engines.filter((e) => e.kind === "external" && e.ready && e.sources.includes("file"));
   const [mode, setMode] = React.useState<"captions" | "auto" | "none">("none");
   const [captionsText, setCaptionsText] = React.useState("");
   const [captionsName, setCaptionsName] = React.useState("");
   const [autoRender, setAutoRender] = React.useState(true);
-  const [render, setRender] = React.useState<RenderSettings>({ aspect: "9:16", reframe: "auto", focusX: 0.5, quality: "720p", captions: true, captionStyle: "bold", uppercase: true, normalizeAudio: true });
+  const [render, setRender] = React.useState<RenderSettings>(DEFAULT_RENDER);
   const [errors, setErrors] = React.useState<string[]>([]);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const [min, max] = length === "custom" ? [custom.min, custom.max] : LENGTHS[length];
-  const create = useAction(() => api.post<{ id: string }>("/api/v1/clips/jobs", { assetId, minSeconds: min, maxSeconds: max, count, transcriptMode: mode, captionsText: mode === "captions" ? captionsText : undefined, autoRender, render }), {
+  const ranges = focus === "manual" ? parseRanges(rangesText) : null;
+  const importLink = useAction(() => api.post<{ id: string; filename: string }>("/api/v1/clips/import-url", { url: importUrl }), {
+    invalidate: [["media"]],
+    success: (a) => `Imported "${a.filename}"`,
+    onSuccess: (a) => { setAssetId(a.id); setImportUrl(""); },
+  });
+  const create = useAction(() => api.post<{ id: string }>("/api/v1/clips/jobs", engine !== "native" ? { engine, assetId } : { assetId, minSeconds: min, maxSeconds: max, count: focus === "manual" ? Math.max(1, ranges?.length ?? 1) : count, focus, manualRanges: focus === "manual" ? ranges ?? undefined : undefined, transcriptMode: mode, captionsText: mode === "captions" ? captionsText : undefined, autoRender, render }), {
     invalidate: [["clip-jobs"]],
     silentError: true,
     success: "Clip job started",
@@ -131,6 +163,8 @@ function FileJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (id:
     if (!assetId) p.push("Choose the video to clip.");
     if (mode === "captions" && !captionsText) p.push("Attach the caption file, or pick another transcript option.");
     if (length === "custom" && max < min + 3) p.push("Maximum length must be at least 3 seconds longer than the minimum.");
+    if (focus === "manual" && !ranges?.length) p.push("Enter one clip per line as start-end, for example 1:20-1:55.");
+    if (ranges?.some((r) => r.end - r.start > 180)) p.push("Each manual clip can be at most 3 minutes long.");
     setErrors(p);
     if (!p.length) { create.reset(); create.mutate(undefined); }
   };
@@ -139,12 +173,29 @@ function FileJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (id:
     <Panel>
       <PanelHeader title="New clip job" description="Clips are chosen from what's measured in your video, plus the transcript when you provide one." />
       <div className="space-y-5 border-t border-line-soft p-5">
-        <Field label="Source video"><MediaPicker value={assetId} onChange={(id) => setAssetId(id)} kind="video" label="Choose video" /></Field>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Field label="Source video" hint="MP4, MOV or WebM from your Media Library, or upload a new file."><MediaPicker value={assetId} onChange={(id) => setAssetId(id)} kind="video" label="Choose video" /></Field>
+          <Field label="Or import from a link" htmlFor="cl-url" hint="A direct link to a video file you're allowed to use. Social platform pages can't be downloaded.">
+            <div className="flex gap-2">
+              <Input id="cl-url" type="url" inputMode="url" placeholder="https://…/video.mp4" value={importUrl} onChange={(e) => setImportUrl(e.target.value)} />
+              <Button type="button" onClick={() => importLink.mutate(undefined)} loading={importLink.isPending} disabled={!/^https:\/\/\S+$/.test(importUrl.trim())}><Link2 /> Import</Button>
+            </div>
+          </Field>
+        </div>
+        {external.length > 0 && (
+          <Field label="Clipping engine" htmlFor="cl-engine" hint={engine === "native" ? "Built into VIRAL OS: measured signals, transcript and AI ranking, rendered here." : external.find((e) => e.id === engine)?.capabilities.join(" · ")}>
+            <Select id="cl-engine" value={engine} onChange={(e) => setEngine(e.target.value)}>
+              <option value="native">VIRAL OS engine</option>
+              {external.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+            </Select>
+          </Field>
+        )}
+        {engine === "native" && (<>
 
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium">Transcript</legend>
           <div className="grid gap-2 sm:grid-cols-3">
-            {([["captions", "Upload captions", "Use an .srt or .vtt file. Clips follow full sentences and get burned-in captions."], ["auto", "Transcribe automatically", caps?.transcription ? "Speech-to-text with OpenAI. Billed to your OpenAI key." : "Needs OPENAI_API_KEY on the server."], ["none", "No transcript", "Clips follow loudness, pauses and scene cuts. No captions."]] as const).map(([v, l, d]) => {
+            {([["captions", "Upload captions", "Use an .srt or .vtt file. Clips follow full sentences and get burned-in captions."], ["auto", "Transcribe automatically", caps?.transcription ? "Whisper speech-to-text with timestamps, any language." : "Add an OpenAI key or a free Groq key in the owner console."], ["none", "No transcript", "Clips follow loudness, pauses and scene cuts. No captions."]] as const).map(([v, l, d]) => {
               const disabled = v === "auto" && !caps?.transcription;
               return (
                 <button key={v} type="button" disabled={disabled} onClick={() => setMode(v)} aria-pressed={mode === v} className={cn("rounded-md border p-3 text-left disabled:opacity-50", mode === v ? "border-violet bg-violet/10" : "border-line hover:border-faint")}>
@@ -162,24 +213,47 @@ function FileJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (id:
           )}
         </fieldset>
 
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Clip length" htmlFor="cl-len"><Select id="cl-len" value={length} onChange={(e) => setLength(e.target.value)}><option value="short">15–30 seconds</option><option value="medium">30–60 seconds</option><option value="long">60–90 seconds</option><option value="custom">Custom</option></Select></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Moments to find" htmlFor="cl-focus" hint={focus === "manual" ? "Clips are cut exactly where you say." : "Steers the AI ranking (needs a transcript and an AI provider)."}>
+            <Select id="cl-focus" value={focus} onChange={(e) => setFocus(e.target.value as typeof focus)}>
+              <option value="auto">AI automatic highlights</option><option value="engaging">Most engaging moments</option><option value="educational">Educational</option><option value="funny">Funny</option><option value="emotional">Emotional</option><option value="hooks">Strong hooks</option><option value="manual">Manual timestamps</option>
+            </Select>
+          </Field>
+          {focus === "manual" ? (
+            <Field label="Clips, one per line" htmlFor="cl-ranges" hint={ranges ? `${ranges.length} clip${ranges.length === 1 ? "" : "s"}` : "Use start-end, e.g. 1:20-1:55 or 80-115"}>
+              <Textarea id="cl-ranges" rows={3} value={rangesText} onChange={(e) => setRangesText(e.target.value)} placeholder={"0:45-1:20\n12:03-12:40"} />
+            </Field>
+          ) : (
+            <Field label="Processing" htmlFor="cl-mode" hint="Fast renders quickest; High Quality takes longer for a cleaner picture.">
+              <Select id="cl-mode" value={render.mode} onChange={(e) => setRender({ ...render, mode: e.target.value as RenderSettings["mode"] })}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="high">High Quality</option></Select>
+            </Field>
+          )}
+        </div>
+
+        {focus !== "manual" && <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Clip length" htmlFor="cl-len"><Select id="cl-len" value={length} onChange={(e) => setLength(e.target.value)}><option value="15">About 15 seconds</option><option value="30">About 30 seconds</option><option value="45">About 45 seconds</option><option value="60">About 60 seconds</option><option value="90">About 90 seconds</option><option value="custom">Custom</option></Select></Field>
           {length === "custom" ? (
             <div className="grid grid-cols-2 gap-2 sm:col-span-1">
               <Field label="Min (s)" htmlFor="cl-min"><Input id="cl-min" type="number" min={5} max={170} value={custom.min} onChange={(e) => setCustom({ ...custom, min: Number(e.target.value) })} /></Field>
               <Field label="Max (s)" htmlFor="cl-max"><Input id="cl-max" type="number" min={8} max={180} value={custom.max} onChange={(e) => setCustom({ ...custom, max: Number(e.target.value) })} /></Field>
             </div>
           ) : <div className="hidden sm:block" />}
-          <Field label="Number of clips" htmlFor="cl-n"><Select id="cl-n" value={count} onChange={(e) => setCount(Number(e.target.value))}>{[1, 3, 5, 8, 10, 12].map((n) => <option key={n} value={n}>{n}</option>)}</Select></Field>
-        </div>
+          <Field label="Number of clips" htmlFor="cl-n">
+            <div className="flex gap-2">
+              <Select id="cl-n" value={countChoice} onChange={(e) => { setCountChoice(e.target.value); if (e.target.value !== "custom") setCount(Number(e.target.value)); }}>{["1", "3", "5", "10", "20"].map((n) => <option key={n} value={n}>{n}</option>)}<option value="custom">Custom</option></Select>
+              {countChoice === "custom" && <Input aria-label="Custom number of clips" type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} className="w-20" />}
+            </div>
+          </Field>
+        </div>}
 
         <RenderControls value={render} onChange={setRender} captionsAvailable={mode !== "none"} />
 
         <label className="flex items-center gap-2 text-[13px]"><Switch checked={autoRender} onCheckedChange={setAutoRender} label="Render clips automatically" />Render every clip automatically (otherwise review candidates first and render the ones you want)</label>
+        </>)}
         {(errors.length > 0 || create.error) && <div role="alert" className="rounded-md border border-danger/30 bg-danger/5 p-3 text-[13px] text-danger"><ul className="list-disc pl-4">{(errors.length ? errors : [errorText(create.error)]).map((e) => <li key={e}>{e}</li>)}</ul></div>}
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" size="lg" onClick={submit} loading={create.isPending}><Scissors /> Find clips</Button>
-          {caps && !caps.queue && <p className="text-xs text-muted">Rendering needs the background worker (npm run worker) with ffmpeg on a persistent host. Until one is running, new jobs wait in the queue.</p>}
+          <Button variant="primary" size="lg" onClick={submit} loading={create.isPending}><Scissors /> {focus === "manual" && engine === "native" ? "Cut clips" : "Find clips"}</Button>
+          {caps && !caps.queue && <p className="text-xs text-muted">Clips are processed while Clip Studio is open, and once a day with it closed.</p>}
         </div>
       </div>
     </Panel>
@@ -280,7 +354,7 @@ function YouTubeJobForm({ caps, onCreated }: { caps?: Capabilities; onCreated: (
         {(errors.length > 0 || create.error) && <div role="alert" className="rounded-md border border-danger/30 bg-danger/5 p-3 text-[13px] text-danger"><ul className="list-disc pl-4">{(errors.length ? errors : [errorText(create.error)]).map((e) => <li key={e}>{e}</li>)}</ul></div>}
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" size="lg" onClick={submit} loading={create.isPending} disabled={!!caps && !canRead}><Scissors /> Find moments</Button>
-          {caps && !caps.queue && <p className="text-xs text-muted">Rendering needs the background worker (npm run worker) with ffmpeg on a persistent host. Until one is running, new jobs wait in the queue.</p>}
+          {caps && !caps.queue && <p className="text-xs text-muted">Moments are found while Clip Studio is open, and once a day with it closed.</p>}
         </div>
       </div>
     </Panel>
@@ -298,7 +372,15 @@ function RenderControls({ value, onChange, captionsAvailable }: { value: RenderS
         <Field label="Quality" htmlFor="r-q"><Select id="r-q" value={value.quality} onChange={(e) => set("quality", e.target.value as RenderSettings["quality"])}><option value="720p">720p (faster)</option><option value="1080p">1080p</option></Select></Field>
         {value.reframe === "crop" && <Field label={`Crop focus: ${value.focusX < 0.4 ? "left" : value.focusX > 0.6 ? "right" : "center"}`} htmlFor="r-fx" className="sm:col-span-3"><input id="r-fx" type="range" min={0} max={1} step={0.05} value={value.focusX} onChange={(e) => set("focusX", Number(e.target.value))} className="w-full accent-violet" /></Field>}
         <label className={cn("flex items-center gap-2 text-[13px]", !captionsAvailable && "opacity-50")}><Switch checked={value.captions && captionsAvailable} disabled={!captionsAvailable} onCheckedChange={(v) => set("captions", v)} label="Burn in captions" />Burn in captions</label>
-        <Field label="Caption style" htmlFor="r-cs"><Select id="r-cs" value={value.captionStyle} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("captionStyle", e.target.value as RenderSettings["captionStyle"])}><option value="bold">Bold white, word groups</option><option value="highlight">Bold yellow, word groups</option><option value="minimal">Subtitle box, full lines</option></Select></Field>
+        <Field label="Caption style" htmlFor="r-cs"><Select id="r-cs" value={value.captionStyle} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("captionStyle", e.target.value as RenderSettings["captionStyle"])}><option value="bold">Bold, word groups</option><option value="highlight">Accent colour, word groups</option><option value="karaoke">Karaoke: words light up</option><option value="boxed">On a box, word groups</option><option value="minimal">Subtitle box, full lines</option></Select></Field>
+        <Field label="Caption font" htmlFor="r-font"><Select id="r-font" value={value.font} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("font", e.target.value as RenderSettings["font"])}><option value="DejaVu Sans">DejaVu Sans (all languages incl. Arabic)</option><option value="Anton">Anton (tall, condensed)</option><option value="Montserrat">Montserrat Extra Bold</option></Select></Field>
+        <Field label="Caption position" htmlFor="r-pos"><Select id="r-pos" value={value.position} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("position", e.target.value as RenderSettings["position"])}><option value="bottom">Lower third</option><option value="middle">Middle</option><option value="top">Top</option></Select></Field>
+        <div className={cn("flex items-end gap-4", (!captionsAvailable || !value.captions) && "opacity-50")}>
+          <label className="text-[13px]">Text<input type="color" aria-label="Caption text colour" value={value.textColor} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("textColor", e.target.value.toUpperCase())} className="ml-2 h-8 w-10 cursor-pointer rounded border border-line bg-transparent align-middle" /></label>
+          <label className="text-[13px]">Accent<input type="color" aria-label="Caption accent colour" value={value.accentColor} disabled={!captionsAvailable || !value.captions} onChange={(e) => set("accentColor", e.target.value.toUpperCase())} className="ml-2 h-8 w-10 cursor-pointer rounded border border-line bg-transparent align-middle" /></label>
+          <label className="flex items-center gap-2 text-[13px]"><Switch checked={value.uppercase} disabled={!captionsAvailable || !value.captions} onCheckedChange={(v) => set("uppercase", v)} label="Uppercase captions" />CAPS</label>
+        </div>
+        <Field label="Frame rate" htmlFor="r-fps"><Select id="r-fps" value={value.fps} onChange={(e) => set("fps", Number(e.target.value) as RenderSettings["fps"])}><option value={24}>24 fps</option><option value={30}>30 fps</option><option value={60}>60 fps</option></Select></Field>
         <label className="flex items-center gap-2 text-[13px]"><Switch checked={value.normalizeAudio} onCheckedChange={(v) => set("normalizeAudio", v)} label="Normalize loudness" />Normalize audio to -14 LUFS</label>
       </div>
     </fieldset>
@@ -308,14 +390,15 @@ function RenderControls({ value, onChange, captionsAvailable }: { value: RenderS
 function JobView({ id, onDeleted }: { id: string; onDeleted: () => void }) {
   const job = useApiQuery<JobDetail>(["clip-job", id], `/api/v1/clips/jobs/${id}`, { refetchInterval: 2500 });
   const [confirm, setConfirm] = React.useState(false);
-  const retry = useAction(() => api.post(`/api/v1/clips/jobs/${id}/retry`), { invalidate: [["clip-job", id], ["clip-jobs"]], success: "Job queued again" });
+  const retry = useAction(() => api.post(`/api/v1/clips/jobs/${id}/retry`), { invalidate: [["clip-job", id], ["clip-jobs"]], success: "Job queued again", onSuccess: announceWork });
+  const cancel = useAction(() => api.post(`/api/v1/clips/jobs/${id}/cancel`), { invalidate: [["clip-job", id], ["clip-jobs"]], success: "Job cancelled" });
   const remove = useAction(() => api.del(`/api/v1/clips/jobs/${id}`), { invalidate: [["clip-jobs"]], success: "Clip job deleted", onSuccess: onDeleted });
   const j = job.data;
   if (job.isLoading) return <Panel><SkeletonRows rows={6} /></Panel>;
   if (job.error || !j) return <Panel><ErrorState error={job.error} onRetry={() => job.refetch()} /></Panel>;
   const active = ACTIVE.includes(j.status);
   const yt = j.sourceType === "youtube" && j.source?.provider === "youtube" ? (j.source as YtSource) : null;
-  const transcriptLabel = j.transcriptSource === "provided" ? "your caption file" : j.transcriptSource === "openai" ? "automatic (OpenAI)" : j.transcriptSource === "youtube" ? "your YouTube captions" : "none";
+  const transcriptLabel = j.transcriptSource === "provided" ? "your caption file" : j.transcriptSource === "openai" ? "automatic (Whisper)" : j.transcriptSource === "youtube" ? "your YouTube captions" : "none";
 
   return (
     <div className="space-y-4">
@@ -323,7 +406,7 @@ function JobView({ id, onDeleted }: { id: string; onDeleted: () => void }) {
         <PanelHeader
           title={yt ? yt.title : j.source?.filename ?? j.sourceAsset?.filename ?? "Clip job"}
           description={yt ? `${fmtS(yt.duration)} long, from ${yt.channelTitle}.${yt.owned ? " On your connected channel." : ""} Transcript: ${transcriptLabel}. Started ${fmtDate(j.createdAt, true)}.` : `${j.source ? `${fmtT(j.source.duration)} long, ${j.source.width}×${j.source.height}. ` : ""}Transcript: ${transcriptLabel}. Started ${fmtDate(j.createdAt, true)}.`}
-          actions={<>{j.status === "failed" && <Button size="sm" onClick={() => retry.mutate(undefined)} loading={retry.isPending}><RotateCw /> Retry</Button>}<Button size="icon" variant="ghost" aria-label="Delete clip job" onClick={() => setConfirm(true)}><Trash2 /></Button></>}
+          actions={<>{active && <Button size="sm" variant="ghost" onClick={() => cancel.mutate(undefined)} loading={cancel.isPending}><Minus /> Cancel</Button>}{(j.status === "failed" || j.status === "cancelled") && <Button size="sm" onClick={() => retry.mutate(undefined)} loading={retry.isPending}><RotateCw /> Retry</Button>}{j.clips.some((c) => c.status === "ready") && <a href={`/api/v1/clips/jobs/${id}/zip`} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-3 text-[13px] hover:border-faint" download><Download className="size-4" /> ZIP</a>}<Button size="icon" variant="ghost" aria-label="Delete clip job" onClick={() => setConfirm(true)}><Trash2 /></Button></>}
         />
         <div className="border-t border-line-soft px-5 py-4">
           <div className="flex items-center gap-3">
@@ -377,7 +460,7 @@ function ClipCard({ clip, jobId, duration, sourceAssetId, hasTranscript, yt }: {
   const [edit, setEdit] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
   const inv = [["clip-job", jobId], ["clip-jobs"]];
-  const render = useAction(() => api.post(`/api/v1/clips/${clip.id}/render`), { invalidate: inv, success: "Render queued" });
+  const render = useAction(() => api.post(`/api/v1/clips/${clip.id}/render`), { invalidate: inv, success: "Render queued", onSuccess: announceWork });
   const post = useAction(() => api.post<{ id: string }>(`/api/v1/clips/${clip.id}/post`), { success: "Draft post created", onSuccess: (p) => router.push(`/publishing?post=${p.id}`) });
   const remove = useAction(() => api.del(`/api/v1/clips/${clip.id}`), { invalidate: inv, success: "Clip removed" });
   const vertical = clip.renderSettings.aspect === "9:16";
