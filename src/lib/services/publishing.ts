@@ -442,6 +442,18 @@ async function applyOutcome(t: Target, outcome: PublishOutcome, postTitle: strin
     await enqueuePublish({ targetId: t.id, mode: "poll" }, outcome.pollAfterMs);
     return { outcome: "processing", detail: outcome.message };
   }
+  if (outcome.state === "needs_user") {
+    // The platform has the media; the user finishes posting in its app. "Retry" later checks whether they did.
+    await db
+      .update(schema.postTargets)
+      .set({ status: "requires_user_action", providerUploadRef: outcome.uploadRef, lockedAt: null, lastError: outcome.message, lastErrorCode: outcome.code, updatedAt: new Date() })
+      .where(eq(schema.postTargets.id, t.id));
+    await recordEvent(t, "requires_user_action", outcome.message, { code: outcome.code });
+    await refreshPostStatus(t.postId);
+    const name = getAdapter(t.platform as Platform).displayName;
+    await notify(t.userId, { type: "info", title: `Finish posting in ${name}`, body: `"${postTitle}": ${outcome.message}`, link: `/publishing?post=${t.postId}` });
+    return { outcome: "processing", detail: outcome.message };
+  }
   // Only reached when the platform API confirmed publication.
   await db
     .update(schema.postTargets)

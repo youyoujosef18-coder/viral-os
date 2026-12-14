@@ -92,6 +92,13 @@
       "when": 1797290000000,
       "tag": "0012_publisher_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0013_publisher_jobs",
+      "breakpoints": true
     }
   ]
 }

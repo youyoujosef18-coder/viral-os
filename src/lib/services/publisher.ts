@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
 import { schema, serviceDb, withUser } from "../db/client";
@@ -7,6 +7,7 @@ import { ApiError, badRequest, notFound } from "../api/errors";
 import { PRIVACY_OPTIONS, displayName, isPaused, withDefaultHashtags, type AccountSettings } from "../account-settings";
 import { cancelPost, createPost, queuePost } from "./publishing";
 import { hireTeam } from "./team";
+import { allMedia, attachJob, buildBulk, bulkActionSchema, createJob, DAILY_CAP, getJob, MAX_BULK_POSTS, parsePastedRows, publicJob, setJobStatus, startJob, summarizePasted } from "./publisher-bulk";
 import { logger } from "../logger";
 
 /**
@@ -45,6 +46,7 @@ const aiActionSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("reschedule_post"), postId: looseString.min(1), when: looseString.min(1).max(40) }),
   z.object({ type: z.literal("cancel_post"), postId: looseString.min(1) }),
+  bulkActionSchema,
 ]);
 const aiTurnSchema = z.object({ reply: looseString.min(1).max(4000), actions: z.array(aiActionSchema).max(10).default([]) });
 
@@ -54,7 +56,8 @@ const SHAPE = `{
     { "type": "schedule_post", "title": "…", "caption": "…", "hashtags": ["tag"], "mediaId": "<media id>", "accountIds": ["<account id>"], "when": "YYYY-MM-DDTHH:mm or now", "privacy": null },
     { "type": "save_draft", "title": "…", "caption": "…", "hashtags": [], "mediaId": "<media id or null>", "accountIds": [], "privacy": null },
     { "type": "reschedule_post", "postId": "<post id>", "when": "YYYY-MM-DDTHH:mm or now" },
-    { "type": "cancel_post", "postId": "<post id>" }
+    { "type": "cancel_post", "postId": "<post id>" },
+    { "type": "bulk_schedule", "accountIds": ["<account id>"], "source": "write or pasted", "brief": "how to write the captions (only for write)", "count": 30, "media": { "folder": "<folder>", "newest": null, "all": null, "ids": null }, "repeatMedia": false, "start": "YYYY-MM-DD", "times": ["09:00", "18:00"], "hashtags": [], "privacy": null }
   ]
 }`;
 
@@ -63,7 +66,8 @@ export type PlanAccount = { id: string; platform: string; name: string; privacy:
 export type PlanAction =
   | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string }
   | { type: "reschedule_post"; postId: string; postTitle: string; when: string | null; whenLabel: string }
-  | { type: "cancel_post"; postId: string; postTitle: string };
+  | { type: "cancel_post"; postId: string; postTitle: string }
+  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: { id: string; platform: string; name: string; privacy: string }[]; firstLabel: string; lastLabel: string; brief: string | null };
 export type ActionResult = { ok: boolean; message: string; postId?: string };
 
 // ------------------------------------------------------------------ context
@@ -100,7 +104,12 @@ async function loadWorkspace(userId: string) {
       .orderBy(desc(schema.posts.updatedAt))
       .limit(30);
     const targets = posts.length ? await tx.select().from(schema.postTargets).where(inArray(schema.postTargets.postId, posts.map((p) => p.id))) : [];
-    return { conns, media, posts: posts.map((p) => ({ ...p, targets: targets.filter((t) => t.postId === p.id) })) };
+    const folders = await tx
+      .select({ folder: schema.mediaAssets.folder, n: sql<number>`count(*)::int` })
+      .from(schema.mediaAssets)
+      .where(inArray(schema.mediaAssets.kind, ["video", "image"]))
+      .groupBy(schema.mediaAssets.folder);
+    return { conns, media, folders, posts: posts.map((p) => ({ ...p, targets: targets.filter((t) => t.postId === p.id) })) };
   });
 }
 type Workspace = Awaited<ReturnType<typeof loadWorkspace>>;
@@ -119,9 +128,10 @@ function contextText(ws: Workspace, tz: string, now = new Date()) {
           .join("\n")}`
       : "Connected accounts: none. Tell the user to connect accounts in Settings → Connections.",
   );
+  if (ws.folders.length) lines.push(`Media folders: ${ws.folders.map((f) => `"${f.folder}" (${f.n} files)`).join(", ")}. Total files: ${ws.folders.reduce((a, f) => a + f.n, 0)}.`);
   lines.push(
     ws.media.length
-      ? `Media library (newest first):\n${ws.media.map((m) => `- id=${m.id} | "${m.filename}" | ${m.kind}${m.durationSeconds ? `, ${Math.round(m.durationSeconds)}s` : ""} | folder ${m.folder} | added ${fmtLocal(m.createdAt, tz)}`).join("\n")}`
+      ? `Media library (newest first, up to 30 shown):\n${ws.media.map((m) => `- id=${m.id} | "${m.filename}" | ${m.kind}${m.durationSeconds ? `, ${Math.round(m.durationSeconds)}s` : ""} | folder ${m.folder} | added ${fmtLocal(m.createdAt, tz)}`).join("\n")}`
       : "Media library: empty. Posts need a video or image: tell the user to upload one in Media Library.",
   );
   if (ws.posts.length) {
@@ -149,6 +159,11 @@ Rules:
 - Write titles and captions in the user's language; keep TikTok and Instagram captions under 2,200 characters and YouTube titles under 100.
 - For questions about the schedule, answer from the workspace and return no actions.
 - If anything needed is missing or unclear, ask one short question and return no actions.
+- For many posts at once (more than 10, up to ${MAX_BULK_POSTS}) use ONE bulk_schedule action instead of many schedule_post actions:
+  - source "pasted" when the user pasted a list (one post per line: file | YYYY-MM-DD HH:mm | caption | #hashtags); the server reads the list itself, so don't copy it.
+  - source "write" when you should write a different caption and hashtags for every post: put the user's instructions for the captions in "brief", pick the files with "media" (a folder, the newest N, all, or ids), the number of posts in "count", the first day in "start" and the daily posting times in "times".
+  - Daily caps per account: TikTok ${DAILY_CAP.tiktok}, YouTube ${DAILY_CAP.youtube}, Instagram ${DAILY_CAP.instagram}. Use fewer daily times if needed and say so.
+  - Set "repeatMedia" true only if the user said the same file may be posted more than once.
 - You only propose. The user approves the plan before anything is scheduled, so say "I'll…" and summarize the plan in one or two sentences.`;
 
 // ------------------------------------------------------------------ checking a plan
@@ -183,6 +198,7 @@ export function checkPlan(raw: z.infer<typeof aiActionSchema>[], ws: Workspace, 
   const actions: PlanAction[] = [];
   const notes: string[] = [];
   for (const a of raw) {
+    if (a.type === "bulk_schedule") continue; // planned separately (needs the whole media library)
     try {
       if (a.type === "schedule_post" || a.type === "save_draft") {
         const media = a.mediaId ? ws.media.find((m) => m.id === a.mediaId) : undefined;
@@ -245,15 +261,16 @@ function historyText(rows: Awaited<ReturnType<typeof listMessages>>) {
   return rows
     .slice(-12)
     .map((m) => {
-      if (m.role === "user") return `User: ${m.content}`;
+      if (m.role === "user") return `User: ${summarizePasted(m.content, parsePastedRows(m.content)).slice(0, 1500)}`;
       const plan = (m.plan as PlanAction[] | null) ?? [];
-      const planText = plan.length ? ` [proposed ${plan.length} action(s): ${plan.map((a) => ("title" in a ? `${a.type} "${a.title}"` : `${a.type} "${a.postTitle}"`)).join("; ")}; ${m.planStatus === "done" ? "approved and done" : m.planStatus === "dismissed" ? "dismissed by the user" : m.planStatus === "partial" ? "approved, partly failed" : "waiting for approval"}]` : "";
+      const planText = plan.length ? ` [proposed ${plan.length} action(s): ${plan.map((a) => ("title" in a ? `${a.type} "${a.title}"` : "postTitle" in a ? `${a.type} "${a.postTitle}"` : `bulk_schedule of ${a.count} posts`)).join("; ")}; ${m.planStatus === "done" ? "approved and done" : m.planStatus === "dismissed" ? "dismissed by the user" : m.planStatus === "partial" ? "approved, partly failed" : "waiting for approval"}]` : "";
       return `You: ${m.content}${planText}`;
     })
     .join("\n");
 }
 
-const chatInput = z.object({ message: z.string().trim().min(1).max(2000), timezone: z.string().max(80).optional() });
+// Long enough for a pasted list of 1,000 posts.
+const chatInput = z.object({ message: z.string().trim().min(1).max(400_000), timezone: z.string().max(80).optional() });
 
 function validTz(tz: string | undefined, fallback: string) {
   if (!tz) return fallback;
@@ -275,17 +292,41 @@ export async function chat(userId: string, raw: unknown) {
   const { message, timezone } = chatInput.parse(raw);
   const tz = await userTimezone(userId, timezone);
   const [ws, history] = await Promise.all([loadWorkspace(userId), listMessages(userId, 20)]);
-  const prompt = `Workspace:\n${contextText(ws, tz)}\n\nConversation so far:\n${historyText(history) || "(none)"}\n\nUser: ${message}`;
+  const pasted = parsePastedRows(message);
+  const prompt = `Workspace:\n${contextText(ws, tz)}\n\nConversation so far:\n${historyText(history) || "(none)"}\n\nUser: ${summarizePasted(message, pasted)}`;
 
   let reply: string;
   let plan: PlanAction[] = [];
   let provider: string | null = null;
+  let pendingJobId: string | null = null;
   try {
     const res = await generateStructured(aiTurnSchema, { system: SYSTEM, prompt, maxTokens: 2500, temperature: 0.3, shapeHint: SHAPE });
     provider = `${res.provider}/${res.model}`;
     const checked = checkPlan(res.data.actions, ws, tz);
     plan = checked.actions;
     reply = res.data.reply;
+    // A bulk schedule is planned in full now (every post, its file and time), so the user approves exactly what will happen.
+    const bulk = res.data.actions.find((a): a is Extract<typeof a, { type: "bulk_schedule" }> => a.type === "bulk_schedule");
+    if (bulk) {
+      try {
+        const media = await allMedia(userId);
+        const built = buildBulk(bulk, { conns: ws.conns, media, pasted, tz, accountDefaults, findAccount: (ref) => findAccount(ws, ref) });
+        const job = await createJob(userId, { source: bulk.source, brief: bulk.brief ?? null, tz, accounts: built.accounts, items: built.items });
+        pendingJobId = job.id;
+        plan.push({
+          type: "bulk_schedule",
+          jobId: job.id,
+          source: bulk.source,
+          count: built.items.length,
+          accounts: built.accounts.map(({ id, platform, name, privacy }) => ({ id, platform, name, privacy })),
+          firstLabel: fmtLocal(new Date(built.items[0].when), tz),
+          lastLabel: fmtLocal(new Date(built.items[built.items.length - 1].when), tz),
+          brief: bulk.brief ?? null,
+        });
+      } catch (err) {
+        checked.notes.push((err as Error).message);
+      }
+    }
     if (checked.notes.length) reply += `\n\nI left out what I couldn't do: ${checked.notes.join("; ")}.`;
   } catch (err) {
     if (!(err instanceof ApiError) || err.code !== "ai_invalid_output") throw err;
@@ -302,6 +343,7 @@ export async function chat(userId: string, raw: unknown) {
     .insert(schema.publisherMessages)
     .values({ userId, role: "assistant", content: reply, plan: plan.length ? plan : null, planStatus: plan.length ? "proposed" : null, provider })
     .returning();
+  if (pendingJobId) await attachJob(pendingJobId, assistant.id);
   return assistant;
 }
 
@@ -341,6 +383,10 @@ export async function approvePlan(userId: string, messageId: string) {
 }
 
 async function runAction(userId: string, a: PlanAction, ws: Workspace, tz: string): Promise<ActionResult> {
+  if (a.type === "bulk_schedule") {
+    const job = await startJob(userId, a.jobId);
+    return { ok: true, message: `Started: ${job.total} posts${job.status === "writing" ? ", writing captions first" : ""}. Progress shows below; you can leave this page and it keeps going.` };
+  }
   if (a.type === "cancel_post") {
     await cancelPost(userId, a.postId);
     return { ok: true, message: `Cancelled "${a.postTitle}".`, postId: a.postId };
@@ -383,6 +429,7 @@ async function runAction(userId: string, a: PlanAction, ws: Workspace, tz: strin
 export async function dismissPlan(userId: string, messageId: string) {
   const m = await ownMessage(userId, messageId);
   if (m.planStatus !== "proposed") throw new ApiError(409, "This plan can't be dismissed any more.", "plan_closed");
+  for (const a of (m.plan as PlanAction[]) ?? []) if (a.type === "bulk_schedule") await setJobStatus(userId, a.jobId, "dismissed").catch(() => null);
   const [updated] = await serviceDb().update(schema.publisherMessages).set({ planStatus: "dismissed" }).where(eq(schema.publisherMessages.id, m.id)).returning();
   return updated;
 }
@@ -391,3 +438,5 @@ export async function clearChat(userId: string) {
   await serviceDb().delete(schema.publisherMessages).where(eq(schema.publisherMessages.userId, userId));
   return { ok: true };
 }
+
+export { getJob, publicJob };

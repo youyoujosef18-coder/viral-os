@@ -327,12 +327,22 @@ function PostDetailDialog({ id, onClose, onEdit }: { id: string; onClose: () => 
                   {t.attempts > 0 && <span className="text-xs text-faint">{t.attempts} attempt{t.attempts > 1 ? "s" : ""}</span>}
                   <span className="ml-auto flex gap-1">
                     {t.publicationUrl && <a href={t.publicationUrl} target="_blank" rel="noreferrer"><Button size="sm" variant="ghost"><ExternalLink /> View post</Button></a>}
-                    {["failed", "requires_user_action", "platform_approval_required", "cancelled"].includes(t.status) && <Button size="sm" onClick={() => retry.mutate(t.id)} loading={retry.isPending && retry.variables === t.id}><RotateCw /> Retry</Button>}
+                    {["failed", "requires_user_action", "platform_approval_required", "cancelled"].includes(t.status) && <Button size="sm" onClick={() => retry.mutate(t.id)} loading={retry.isPending && retry.variables === t.id}><RotateCw /> {t.lastErrorCode === "tiktok_inbox" ? "Check again" : "Retry"}</Button>}
                     {["scheduled", "queued", "draft", "ready", "needs_review"].includes(t.status) && <Button size="sm" variant="ghost" onClick={() => cancelT.mutate(t.id)}><Ban /> Cancel</Button>}
                   </span>
                 </div>
-                {t.lastError && <p className="mt-2 rounded border border-danger/20 bg-danger/5 px-3 py-2 text-[13px] text-danger">{t.lastError}{t.status === "queued" && t.nextAttemptAt ? ` Next attempt ${fmtRelative(t.nextAttemptAt).replace("ago", "from now")}.` : ""}</p>}
-                {t.status === "platform_approval_required" && <p className="mt-2 text-xs text-muted">The platform requires an app review before this visibility is allowed. Change privacy (Edit) or complete the platform&apos;s review, then retry.</p>}
+                {t.lastError && t.lastErrorCode === "tiktok_inbox" ? (
+                  <div className="mt-2 rounded border border-violet/30 bg-violet/5 px-3 py-2 text-[13px]">
+                    <p>{t.lastError}</p>
+                    {(t.caption || p.baseCaption || t.hashtags.length > 0) && (
+                      <p className="mt-2 flex items-start gap-2 text-xs text-muted">
+                        <span className="flex-1 whitespace-pre-wrap">Caption to paste: {[t.caption || p.baseCaption, t.hashtags.map((h) => `#${h}`).join(" ")].filter(Boolean).join(" ")}</span>
+                        <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard.writeText([t.caption || p.baseCaption, t.hashtags.map((h) => `#${h}`).join(" ")].filter(Boolean).join(" ")); toast.success("Caption copied"); }}><Copy /> Copy</Button>
+                      </p>
+                    )}
+                  </div>
+                ) : t.lastError && <p className="mt-2 rounded border border-danger/20 bg-danger/5 px-3 py-2 text-[13px] text-danger">{t.lastError}{t.status === "queued" && t.nextAttemptAt ? ` Next attempt ${fmtRelative(t.nextAttemptAt).replace("ago", "from now")}.` : ""}</p>}
+                {t.status === "platform_approval_required" && <p className="mt-2 text-xs text-muted">{t.platform === "tiktok" ? "TikTok only lets unaudited apps post to private accounts. Press Retry: it now sends the video to your TikTok inbox as a draft you post from the app. Or set your TikTok account to Private (TikTok → Settings → Privacy) and posts go out as \"Only me\"." : "The platform requires an app review before this visibility is allowed. Change privacy (Edit) or complete the platform's review, then retry."}</p>}
                 {t.providerPostId && <p className="mt-2 text-xs text-faint">Platform post ID: {t.providerPostId}{t.publishedAt ? `, confirmed ${fmtDate(t.publishedAt, true)}` : ""}</p>}
               </li>
             ))}

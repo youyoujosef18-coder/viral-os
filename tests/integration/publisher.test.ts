@@ -157,3 +157,141 @@ describe("Publishing Manager", () => {
     expect(row.userId).toBe(b.user.id);
   });
 });
+
+describe("Publishing Manager bulk schedules", () => {
+  async function library(userId: string, n: number, folder = "Batch") {
+    const { saveUpload } = await import("@/lib/services/media");
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(await saveUpload(userId, { name: `clip-${String(i + 1).padStart(3, "0")}.mp4`, type: "video/mp4", buffer: Buffer.concat([MP4, Buffer.from(String(i))]) }, { folder }));
+    return out;
+  }
+  const { stepJob, getJob, parsePastedRows } = awaitImports();
+  function awaitImports() {
+    return {
+      stepJob: (u: string, id: string) => import("@/lib/services/publisher-bulk").then((m) => m.stepJob(u, id)),
+      getJob: (u: string, id: string) => import("@/lib/services/publisher-bulk").then((m) => m.getJob(u, id)),
+      parsePastedRows: (t: string) => import("@/lib/services/publisher-bulk").then((m) => m.parsePastedRows(t)),
+    };
+  }
+  const day = (offset: number) => new Date(Date.now() + offset * 24 * 3600_000).toISOString().slice(0, 10);
+
+  it("reads a pasted list: one post per line with its own caption and hashtags", async () => {
+    const rows = await parsePastedRows(`Schedule these on TikTok:\nclip-001.mp4 | ${day(1)} 18:00 | First caption | #one #two\nclip-002.mp4\t${day(2)} 9:30\tSecond, with a comma\t#three\nnot a row`);
+    expect(rows).toEqual([
+      expect.objectContaining({ media: "clip-001.mp4", caption: "First caption", hashtags: ["one", "two"] }),
+      expect.objectContaining({ media: "clip-002.mp4", caption: "Second, with a comma", hashtags: ["three"] }),
+    ]);
+  });
+
+  it("schedules a pasted list after approval, each post with its own caption, hashtags and time", async () => {
+    const { user, tt } = await setup();
+    await library(user.id, 3);
+    const list = [1, 2, 3].map((i) => `clip-00${i}.mp4 | ${day(i)} 18:00 | Caption number ${i} | #tag${i}`).join("\n");
+    const calls = scriptedAI([JSON.stringify({ reply: "I'll schedule your 3 posts.", actions: [{ type: "bulk_schedule", accountIds: [tt.id], source: "pasted" }] })]);
+    const msg = await chat(user.id, { message: `Schedule these on TikTok\n${list}`, timezone: "UTC" });
+    // The AI got a summary, not the whole list.
+    expect(calls[0].prompt).toContain("[Pasted list: 3 posts");
+    const plan = msg.plan as Extract<PlanAction, { type: "bulk_schedule" }>[];
+    expect(plan[0]).toMatchObject({ type: "bulk_schedule", count: 3, source: "pasted" });
+    await approvePlan(user.id, msg.id);
+    let job = await stepJob(user.id, plan[0].jobId);
+    expect(job).toMatchObject({ status: "done", scheduled: 3, failed: 0 });
+    const posts = (await listPosts(user.id, {})).sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime());
+    expect(posts.map((p) => p.baseCaption)).toEqual(["Caption number 1", "Caption number 2", "Caption number 3"]);
+    expect(posts.map((p) => p.targets[0].hashtags)).toEqual([["tag1"], ["tag2"], ["tag3"]]);
+    expect(posts.every((p) => p.status === "scheduled")).toBe(true);
+    // Stepping a finished job does nothing more.
+    job = await stepJob(user.id, plan[0].jobId);
+    expect((await listPosts(user.id, {})).length).toBe(3);
+  });
+
+  it("writes a different caption for every post in batches, then schedules them on daily slots", async () => {
+    const { user, yt } = await setup();
+    await library(user.id, 30, "Tuyauterie");
+    const answers: (string | ((p: GenerateParams) => string))[] = [
+      JSON.stringify({ reply: "I'll schedule 30 posts, 2 a day.", actions: [{ type: "bulk_schedule", accountIds: [yt.id], source: "write", brief: "Show the pipework, French, end with a question", count: 30, media: { folder: "Tuyauterie" }, start: day(1), times: ["09:00", "18:00"] }] }),
+    ];
+    const writer = (p: GenerateParams) => {
+      const ns = [...p.prompt.matchAll(/n=(\d+)/g)].map((m) => Number(m[1]));
+      return JSON.stringify({ posts: ns.map((n) => ({ n, title: `Titre ${n}`, caption: `Légende unique ${n}`, hashtags: [`tag${n}`, "tuyauterie"] })) });
+    };
+    answers.push(writer, writer);
+    const calls = scriptedAI(answers);
+    const msg = await chat(user.id, { message: "schedule the Tuyauterie folder on YouTube, 2 a day from tomorrow at 9 and 18, a different caption for each", timezone: "UTC" });
+    const plan = msg.plan as Extract<PlanAction, { type: "bulk_schedule" }>[];
+    expect(plan[0]).toMatchObject({ count: 30, source: "write" });
+    expect(await listPosts(user.id, {})).toHaveLength(0);
+    await approvePlan(user.id, msg.id);
+    let job = await stepJob(user.id, plan[0].jobId);
+    expect(job).toMatchObject({ status: "writing", written: 25 });
+    job = await stepJob(user.id, plan[0].jobId);
+    expect(job).toMatchObject({ status: "scheduling", written: 30 });
+    expect(calls.at(-1)!.prompt).toContain("Show the pipework, French, end with a question");
+    job = await stepJob(user.id, plan[0].jobId);
+    expect(job).toMatchObject({ status: "done", scheduled: 30 });
+    const posts = await listPosts(user.id, {});
+    expect(new Set(posts.map((p) => p.baseCaption)).size).toBe(30);
+    const times = posts.map((p) => p.scheduledAt!.toISOString().slice(11, 16));
+    expect(new Set(times)).toEqual(new Set(["09:00", "18:00"]));
+    const days = new Set(posts.map((p) => p.scheduledAt!.toISOString().slice(0, 10)));
+    expect(days.size).toBe(15);
+  });
+
+  it("refuses plans over the daily cap or with fewer files than posts", async () => {
+    const { user, tt } = await setup();
+    await library(user.id, 5);
+    const times = Array.from({ length: 16 }, (_, i) => `${String(i + 6).padStart(2, "0")}:00`);
+    scriptedAI([
+      JSON.stringify({ reply: "ok", actions: [{ type: "bulk_schedule", accountIds: [tt.id], source: "write", count: 20, media: { all: true }, repeatMedia: true, start: day(1), times }] }),
+      JSON.stringify({ reply: "ok", actions: [{ type: "bulk_schedule", accountIds: [tt.id], source: "write", count: 20, media: { all: true }, start: day(1), times: ["10:00"] }] }),
+    ]);
+    const over = await chat(user.id, { message: "16 a day", timezone: "UTC" });
+    expect(over.plan).toBeNull();
+    expect(over.content).toContain("more than VIRAL OS allows for tiktok");
+    const few = await chat(user.id, { message: "20 posts", timezone: "UTC" });
+    expect(few.plan).toBeNull();
+    expect(few.content).toContain("you asked for 20 posts but picked");
+  });
+
+  it("handles 1,000 posts in one plan", async () => {
+    const { user, yt } = await setup();
+    const assets = await library(user.id, 2);
+    // Reuse two files for a big pasted list (the user's list decides what's posted).
+    const lines = Array.from({ length: 1000 }, (_, i) => `${assets[i % 2].filename} | ${day(1 + Math.floor(i / 20))} ${String(6 + Math.floor((i % 20) / 2)).padStart(2, "0")}:${(i % 2) * 30 === 0 ? "00" : "30"} | Caption ${i + 1} | #p${i + 1}`);
+    scriptedAI([JSON.stringify({ reply: "I'll schedule 1000 posts.", actions: [{ type: "bulk_schedule", accountIds: [yt.id], source: "pasted" }] })]);
+    const msg = await chat(user.id, { message: `On YouTube:\n${lines.join("\n")}`, timezone: "UTC" });
+    const plan = msg.plan as Extract<PlanAction, { type: "bulk_schedule" }>[];
+    expect(msg.content).not.toContain("left out");
+    expect(plan?.[0]?.count).toBe(1000);
+    const j = await getJob(user.id, plan[0].jobId);
+    expect(j.total).toBe(1000);
+  });
+});
+
+describe("TikTok inbox drafts in the publishing queue", () => {
+  it("marks the post as waiting for the creator, and Retry later confirms it", async () => {
+    const { setAdapterForTests } = await import("@/lib/providers/platforms");
+    const { scriptedAdapter } = await import("../helpers");
+    const { createPost, queuePost, processTarget, retryTarget, getPostDetail } = await import("@/lib/services/publishing");
+    const { user, tt, video } = await setup();
+    const post = await createPost(user.id, { title: "Inbox", baseCaption: "c", mediaAssetId: video.id, targets: [{ connectionId: tt.id, caption: "c", hashtags: [], privacy: "SELF_ONLY" }] });
+    const adapter = scriptedAdapter("tiktok", [
+      { state: "needs_user", uploadRef: { publishId: "v_inbox", uploaded: true, mode: "inbox" }, message: "Sent to your TikTok inbox as a draft.", code: "tiktok_inbox" },
+      { state: "published", providerPostId: "77", url: null, uploadRef: {} },
+    ]);
+    setAdapterForTests("tiktok", adapter);
+    try {
+      await queuePost(user.id, post.id, {});
+      let d = await getPostDetail(user.id, post.id);
+      await processTarget(d.targets[0].id);
+      d = await getPostDetail(user.id, post.id);
+      expect(d.targets[0]).toMatchObject({ status: "requires_user_action", lastErrorCode: "tiktok_inbox" });
+      await retryTarget(user.id, d.targets[0].id);
+      await processTarget(d.targets[0].id);
+      d = await getPostDetail(user.id, post.id);
+      expect(d.targets[0].status).toBe("published");
+    } finally {
+      setAdapterForTests("tiktok", null);
+    }
+  });
+});

@@ -6,6 +6,7 @@ import { findDueTargets, processTarget } from "./publishing";
 import { dispatchScheduledWorkflows } from "./automation";
 import { syncConnection } from "./analytics";
 import { runDueTeamTasks } from "./team";
+import { stepAnyJob } from "./publisher-bulk";
 
 /**
  * Background upkeep without a separate worker: publishes due posts, starts scheduled automations, keeps
@@ -31,7 +32,7 @@ export async function claimUpkeep(minIntervalSeconds = MIN_INTERVAL_SECONDS): Pr
   return (rows as unknown as unknown[]).length > 0;
 }
 
-export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; errors: string[] };
+export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; bulkSteps?: number; errors: string[] };
 
 /** `onlyUserId` limits publishing to one user's posts (tests share one database). */
 export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<UpkeepResult> {
@@ -84,6 +85,13 @@ export async function runUpkeep(opts: { onlyUserId?: string } = {}): Promise<Upk
     // most one, and only early in the run, so it can finish instead of being cut off halfway.
     result.teamTasks = Date.now() - started < 60_000 ? await runDueTeamTasks({ budgetMs: 1, max: 1 }) : 0;
   });
+
+  // Bulk schedules from the Publishing Manager keep going with the page closed: one batch per run.
+  if (!opts.onlyUserId) {
+    await step("bulk", async () => {
+      if (Date.now() - started < 90_000) result.bulkSteps = await stepAnyJob();
+    });
+  }
 
   return result;
 }

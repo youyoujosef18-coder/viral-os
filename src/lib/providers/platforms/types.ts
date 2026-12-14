@@ -45,6 +45,8 @@ export type PublishInput = {
 
 export type PublishOutcome =
   | { state: "processing"; uploadRef: Record<string, unknown>; message: string; pollAfterMs: number }
+  /** The platform has the media, but the user has to finish posting in the platform's app (e.g. a TikTok inbox draft). */
+  | { state: "needs_user"; uploadRef: Record<string, unknown>; message: string; code: string }
   | {
       state: "published";
       providerPostId: string;

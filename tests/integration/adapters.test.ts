@@ -142,8 +142,40 @@ describe("TikTok adapter (Content Posting API)", () => {
 
   it("blocks non-private posts for unaudited apps as platform approval required", async () => {
     mockFetch(() => json({ data: { privacy_level_options: ["SELF_ONLY"] }, error: { code: "ok" } }));
-    const err = await tiktokAdapter.publish(input({ privacy: "PUBLIC_TO_EVERYONE" })).catch((e) => e);
+    const err = await tiktokAdapter.publish(input({ privacy: "PUBLIC_TO_EVERYONE", options: { tiktokMode: "direct" } })).catch((e) => e);
     expect(err.opts.approvalRequired).toBe(true);
+  });
+
+  it("sends the video to the TikTok inbox as a draft when an unaudited app can't post to a public account", async () => {
+    const calls = mockFetch((c) => {
+      if (c.url.endsWith("/creator_info/query/")) return json({ data: { privacy_level_options: ["SELF_ONLY"], creator_username: "joe" }, error: { code: "ok" } });
+      if (c.url.endsWith("/inbox/video/init/")) return json({ data: { publish_id: "v_inbox_1", upload_url: "https://open-upload.test/inbox" }, error: { code: "ok" } });
+      if (c.url.endsWith("/publish/video/init/"))
+        return json({ error: { code: "unaudited_client_can_only_post_to_private_accounts", message: "Please review our integration guidelines" } }, 403);
+      if (c.url === "https://open-upload.test/inbox") return new Response(null, { status: 201 });
+      if (c.url.endsWith("/status/fetch/")) return json({ data: { status: "SEND_TO_USER_INBOX" }, error: { code: "ok" } });
+      throw new Error(`unexpected ${c.url}`);
+    });
+    const inp = input({ privacy: "SELF_ONLY" });
+    const first = await tiktokAdapter.publish(inp);
+    expect(first).toMatchObject({ state: "processing", uploadRef: { publishId: "v_inbox_1", uploaded: true, mode: "inbox" } });
+    const inboxInit = JSON.parse(String(calls.find((c) => c.url.endsWith("/inbox/video/init/"))!.body));
+    expect(inboxInit).toEqual({ source_info: { source: "FILE_UPLOAD", video_size: 100, chunk_size: 100, total_chunk_count: 1 } });
+    const after = await tiktokAdapter.checkStatus(input({ uploadRef: first.uploadRef }));
+    expect(after).toMatchObject({ state: "needs_user", code: "tiktok_inbox" });
+    // Once the creator posts the draft in the app, checking again confirms it.
+    mockFetch(() => json({ data: { status: "PUBLISH_COMPLETE", publicaly_available_post_id: [99] }, error: { code: "ok" } }));
+    expect(await tiktokAdapter.checkStatus(input({ uploadRef: first.uploadRef }))).toMatchObject({ state: "published" });
+  });
+
+  it("uses the inbox straight away when the account is set to drafts", async () => {
+    const calls = mockFetch((c) => {
+      if (c.url.endsWith("/inbox/video/init/")) return json({ data: { publish_id: "v_inbox_2", upload_url: "https://open-upload.test/i2" }, error: { code: "ok" } });
+      if (c.url === "https://open-upload.test/i2") return new Response(null, { status: 201 });
+      throw new Error(`unexpected ${c.url}`);
+    });
+    await tiktokAdapter.publish(input({ privacy: "SELF_ONLY", options: { tiktokMode: "inbox" } }));
+    expect(calls.some((c) => c.url.endsWith("/publish/video/init/") || c.url.endsWith("/creator_info/query/"))).toBe(false);
   });
 
   it("inits FILE_UPLOAD, PUTs chunks, then confirms via status fetch", async () => {

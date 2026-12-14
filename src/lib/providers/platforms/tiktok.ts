@@ -111,6 +111,9 @@ async function pollStatus(input: PublishInput, publishId: string): Promise<Publi
   if (data.status === "FAILED") {
     throw new ProviderError(`TikTok could not publish the video: ${data.fail_reason ?? "unknown reason"}`, { userAction: true, code: data.fail_reason });
   }
+  if (data.status === "SEND_TO_USER_INBOX") {
+    return { state: "needs_user", uploadRef: ref, code: TIKTOK_INBOX_CODE, message: TIKTOK_INBOX_MESSAGE };
+  }
   if (data.status === "PUBLISH_COMPLETE") {
     const postId = data.publicaly_available_post_id?.[0];
     const handle = (input.account.metadata.username as string | undefined) || ((input.uploadRef as { username?: string } | null)?.username ?? undefined);
@@ -119,6 +122,98 @@ async function pollStatus(input: PublishInput, publishId: string): Promise<Publi
     return { state: "published", providerPostId: String(postId ?? publishId), url, uploadRef: ref, warnings };
   }
   return { state: "processing", uploadRef: ref, message: `TikTok status: ${data.status ?? "processing"}`, pollAfterMs: 20_000 };
+}
+
+export const TIKTOK_INBOX_CODE = "tiktok_inbox";
+const TIKTOK_INBOX_MESSAGE =
+  "Sent to your TikTok inbox as a draft. Open the TikTok app, tap the notification, paste the caption and post it (you choose who can see it there). Until TikTok approves this app, it can't post straight to a public account; drafts are the way around that. Press \"Check again\" here after posting.";
+
+/** How a TikTok post is delivered: straight to the profile, as an inbox draft, or straight with the draft as fallback. */
+type TikTokMode = "direct" | "inbox" | "auto";
+const tiktokMode = (o: Record<string, unknown>): TikTokMode => (o.tiktokMode === "direct" || o.tiktokMode === "inbox" ? o.tiktokMode : "auto");
+
+/** Errors that mean "this unaudited app can't post publicly here": the inbox draft still works. */
+function needsInbox(err: unknown) {
+  return err instanceof ProviderError && (err.opts.code === "unaudited_client_can_only_post_to_private_accounts" || (err.opts.code === "privacy_level_option_mismatch" && !!err.opts.approvalRequired));
+}
+
+async function uploadChunks(input: PublishInput, uploadUrl: string) {
+  const plan = tiktokChunkPlan(input.media.sizeBytes);
+  for (const { start, end } of tiktokChunkRanges(input.media.sizeBytes, plan)) {
+    const chunk = await input.media.readRange(start, end);
+    const res = await http(uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": input.media.mimeType,
+        "Content-Length": String(chunk.length),
+        "Content-Range": `bytes ${start}-${end}/${input.media.sizeBytes}`,
+      },
+      body: new Uint8Array(chunk),
+      timeoutMs: 10 * 60_000,
+    });
+    if (!(res.status === 201 || res.status === 206 || res.ok)) {
+      throw new ProviderError(`TikTok chunk upload failed (HTTP ${res.status})`, { status: res.status, retryable: res.status >= 500 || res.status === 429 });
+    }
+  }
+}
+
+/** Upload the video as a draft to the creator's TikTok inbox (Content Posting API, Upload; scope video.upload). */
+async function sendToInbox(input: PublishInput, username?: string): Promise<PublishOutcome> {
+  const plan = tiktokChunkPlan(input.media.sizeBytes);
+  const init = await call<{ publish_id: string; upload_url?: string }>(
+    "/post/publish/inbox/video/init/",
+    input.accessToken,
+    { source_info: { source: "FILE_UPLOAD", video_size: input.media.sizeBytes, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks } },
+    "inbox upload init",
+  );
+  if (!init.upload_url) throw new ProviderError("TikTok did not return an upload URL", { retryable: true });
+  await input.saveUploadRef({ publishId: init.publish_id, uploaded: false, username, mode: "inbox" });
+  await uploadChunks(input, init.upload_url);
+  const ref = { publishId: init.publish_id, uploaded: true, username, mode: "inbox" };
+  await input.saveUploadRef(ref);
+  return { state: "processing", uploadRef: ref, message: "Uploaded to TikTok as an inbox draft; waiting for TikTok to deliver it.", pollAfterMs: 15_000 };
+}
+
+/** Direct Post: publish straight to the creator's profile (scope video.publish). */
+async function directPost(input: PublishInput): Promise<PublishOutcome> {
+    const creator = await call<CreatorInfo>("/post/publish/creator_info/query/", input.accessToken, {}, "creator info");
+    const allowed = creator.privacy_level_options ?? [];
+    if (!allowed.includes(input.privacy)) {
+      const onlyPrivate = allowed.length === 1 && allowed[0] === "SELF_ONLY";
+      throw new ProviderError(
+        onlyPrivate
+          ? "This TikTok app/account can only post privately (SELF_ONLY) until the app passes TikTok's audit. Change privacy to SELF_ONLY or complete app review."
+          : `TikTok does not allow privacy "${input.privacy}" for this account. Allowed: ${allowed.join(", ") || "none returned"}.`,
+        { approvalRequired: onlyPrivate, userAction: !onlyPrivate, code: "privacy_level_option_mismatch" },
+      );
+    }
+    const caption = [input.caption, input.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")].filter(Boolean).join(" ").slice(0, 2200);
+    const plan = tiktokChunkPlan(input.media.sizeBytes);
+    const init = await call<{ publish_id: string; upload_url?: string }>(
+      "/post/publish/video/init/",
+      input.accessToken,
+      {
+        post_info: {
+          title: caption,
+          privacy_level: input.privacy,
+          disable_comment: Boolean(input.options.disableComment ?? creator.comment_disabled ?? false),
+          disable_duet: Boolean(input.options.disableDuet ?? creator.duet_disabled ?? false),
+          disable_stitch: Boolean(input.options.disableStitch ?? creator.stitch_disabled ?? false),
+          brand_content_toggle: Boolean(input.options.brandContent ?? false),
+          brand_organic_toggle: Boolean(input.options.brandOrganic ?? false),
+          is_aigc: Boolean(input.options.isAiGenerated ?? false),
+        },
+        source_info: { source: "FILE_UPLOAD", video_size: input.media.sizeBytes, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
+      },
+      "video init",
+    );
+    if (!init.upload_url) throw new ProviderError("TikTok did not return an upload URL", { retryable: true });
+    const username = creator.creator_username || undefined;
+    await input.saveUploadRef({ publishId: init.publish_id, uploaded: false, username });
+
+    await uploadChunks(input, init.upload_url);
+    await input.saveUploadRef({ publishId: init.publish_id, uploaded: true, username });
+    return { state: "processing", uploadRef: { publishId: init.publish_id, uploaded: true, username }, message: "Uploaded to TikTok; waiting for TikTok to process.", pollAfterMs: 15_000 };
 }
 
 export const tiktokAdapter: PlatformAdapter = {
@@ -194,59 +289,15 @@ export const tiktokAdapter: PlatformAdapter = {
       await input.saveUploadRef({});
     }
 
-    const creator = await call<CreatorInfo>("/post/publish/creator_info/query/", input.accessToken, {}, "creator info");
-    const allowed = creator.privacy_level_options ?? [];
-    if (!allowed.includes(input.privacy)) {
-      const onlyPrivate = allowed.length === 1 && allowed[0] === "SELF_ONLY";
-      throw new ProviderError(
-        onlyPrivate
-          ? "This TikTok app/account can only post privately (SELF_ONLY) until the app passes TikTok's audit. Change privacy to SELF_ONLY or complete app review."
-          : `TikTok does not allow privacy "${input.privacy}" for this account. Allowed: ${allowed.join(", ") || "none returned"}.`,
-        { approvalRequired: onlyPrivate, userAction: !onlyPrivate, code: "privacy_level_option_mismatch" },
-      );
+    const mode = tiktokMode(input.options);
+    if (mode === "inbox") return sendToInbox(input);
+    try {
+      return await directPost(input);
+    } catch (err) {
+      // Unaudited app and a public account (or public visibility): deliver it as an inbox draft instead.
+      if (mode === "auto" && needsInbox(err)) return sendToInbox(input);
+      throw err;
     }
-    const caption = [input.caption, input.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")].filter(Boolean).join(" ").slice(0, 2200);
-    const plan = tiktokChunkPlan(input.media.sizeBytes);
-    const init = await call<{ publish_id: string; upload_url?: string }>(
-      "/post/publish/video/init/",
-      input.accessToken,
-      {
-        post_info: {
-          title: caption,
-          privacy_level: input.privacy,
-          disable_comment: Boolean(input.options.disableComment ?? creator.comment_disabled ?? false),
-          disable_duet: Boolean(input.options.disableDuet ?? creator.duet_disabled ?? false),
-          disable_stitch: Boolean(input.options.disableStitch ?? creator.stitch_disabled ?? false),
-          brand_content_toggle: Boolean(input.options.brandContent ?? false),
-          brand_organic_toggle: Boolean(input.options.brandOrganic ?? false),
-          is_aigc: Boolean(input.options.isAiGenerated ?? false),
-        },
-        source_info: { source: "FILE_UPLOAD", video_size: input.media.sizeBytes, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
-      },
-      "video init",
-    );
-    if (!init.upload_url) throw new ProviderError("TikTok did not return an upload URL", { retryable: true });
-    const username = creator.creator_username || undefined;
-    await input.saveUploadRef({ publishId: init.publish_id, uploaded: false, username });
-
-    for (const { start, end } of tiktokChunkRanges(input.media.sizeBytes, plan)) {
-      const chunk = await input.media.readRange(start, end);
-      const res = await http(init.upload_url, {
-        method: "PUT",
-        headers: {
-          "Content-Type": input.media.mimeType,
-          "Content-Length": String(chunk.length),
-          "Content-Range": `bytes ${start}-${end}/${input.media.sizeBytes}`,
-        },
-        body: new Uint8Array(chunk),
-        timeoutMs: 10 * 60_000,
-      });
-      if (!(res.status === 201 || res.status === 206 || res.ok)) {
-        throw new ProviderError(`TikTok chunk upload failed (HTTP ${res.status})`, { status: res.status, retryable: res.status >= 500 || res.status === 429 });
-      }
-    }
-    await input.saveUploadRef({ publishId: init.publish_id, uploaded: true, username });
-    return { state: "processing", uploadRef: { publishId: init.publish_id, uploaded: true, username }, message: "Uploaded to TikTok; waiting for TikTok to process.", pollAfterMs: 15_000 };
   },
 
   async checkStatus(input) {

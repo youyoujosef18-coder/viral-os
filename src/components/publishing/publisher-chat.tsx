@@ -15,13 +15,28 @@ type PlanAccount = { id: string; platform: string; name: string; privacy: string
 type PlanAction =
   | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string }
   | { type: "reschedule_post"; postId: string; postTitle: string; when: string | null; whenLabel: string }
-  | { type: "cancel_post"; postId: string; postTitle: string };
+  | { type: "cancel_post"; postId: string; postTitle: string }
+  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: PlanAccount[]; firstLabel: string; lastLabel: string; brief: string | null };
+type Job = {
+  id: string;
+  status: "proposed" | "writing" | "scheduling" | "done" | "failed" | "cancelled" | "dismissed";
+  source: "pasted" | "write";
+  total: number;
+  written: number;
+  scheduled: number;
+  failed: number;
+  error: string | null;
+  preview: { title: string; caption: string; hashtags: string[]; mediaName: string; when: string }[];
+  failures: { mediaName: string; when: string; error?: string }[];
+  timezone: string;
+};
 type ActionResult = { ok: boolean; message: string; postId?: string };
 type Message = { id: string; role: "user" | "assistant"; content: string; plan: PlanAction[] | null; planStatus: "proposed" | "done" | "dismissed" | "partial" | null; result: ActionResult[] | null; provider: string | null; createdAt: string };
 type ChatData = { agent: { id: string; name: string; enabled: boolean }; messages: Message[] };
 
 const EXAMPLES = [
   "Schedule my newest video on TikTok tomorrow at 18:00",
+  "Schedule my 30 newest videos on TikTok, 2 a day from tomorrow at 09:00 and 18:00, with a different caption and hashtags for each",
   "Post my latest video to YouTube as unlisted now",
   "What's scheduled this week?",
   "Move my next scheduled post to Friday at 9:00",
@@ -104,7 +119,7 @@ export function PublisherChat({ onOpenPost }: { onOpenPost: (postId: string) => 
           <ErrorState error={data.error} onRetry={() => data.refetch()} />
         ) : messages.length === 0 && !pending ? (
           <div className="py-4 text-[13px] text-muted">
-            <p>Try one of these, or write your own command:</p>
+            <p>Try one of these, or write your own command. For up to 1,000 posts at once, ask me to write a different caption for each, or paste a list with one post per line: <code className="rounded bg-ink-2 px-1">file.mp4 | 2026-12-20 18:00 | caption | #tag #tag</code> (add a line above it saying which accounts).</p>
             <div className="mt-2 flex flex-wrap gap-2">
               {EXAMPLES.map((e) => (
                 <button key={e} type="button" onClick={() => send(e)} className="rounded-full border border-line-soft px-3 py-1 text-xs text-fg hover:border-violet hover:bg-violet/10">
@@ -171,8 +186,8 @@ export function PublisherChat({ onOpenPost }: { onOpenPost: (postId: string) => 
             }
           }}
           rows={2}
-          maxLength={2000}
-          placeholder="e.g. Schedule launch.mp4 on TikTok and YouTube tomorrow at 18:00 with the caption…"
+          maxLength={400_000}
+          placeholder="e.g. Schedule launch.mp4 on TikTok tomorrow at 18:00 with the caption… Or paste a list, one post per line: file.mp4 | 2026-12-20 18:00 | caption | #tag #tag"
           className="min-h-12 flex-1 resize-none"
           disabled={!!pending}
         />
@@ -207,6 +222,13 @@ function PlanCard({ m, onApprove, onDismiss, approving, onOpenPost }: { m: Messa
       </p>
       <ol className="space-y-2">
         {plan.map((a, i) => {
+          if (a.type === "bulk_schedule" && !open && m.planStatus !== "dismissed")
+            return (
+              <li key={i} className="rounded-md border border-line-soft bg-ink-2/40 p-2.5 text-[13px]">
+                <BulkSummary a={a} />
+                <BulkProgress jobId={a.jobId} onOpenPost={onOpenPost} />
+              </li>
+            );
           const r = results[i];
           return (
             <li key={i} className="rounded-md border border-line-soft bg-ink-2/40 p-2.5 text-[13px]">
@@ -240,6 +262,8 @@ function PlanCard({ m, onApprove, onDismiss, approving, onOpenPost }: { m: Messa
                     </p>
                   ) : a.type === "cancel_post" ? (
                     <p className="font-medium">Cancel &ldquo;{a.postTitle}&rdquo;</p>
+                  ) : a.type === "bulk_schedule" ? (
+                    <BulkSummary a={a} />
                   ) : null}
                   {r && (
                     <p className={cn("mt-1.5 flex items-start gap-1 text-xs", r.ok ? "text-success" : "text-danger")}>
@@ -267,6 +291,114 @@ function PlanCard({ m, onApprove, onDismiss, approving, onOpenPost }: { m: Messa
             <X /> Dismiss
           </Button>
         </div>
+      )}
+    </div>
+  );
+}
+
+function BulkSummary({ a }: { a: Extract<PlanAction, { type: "bulk_schedule" }> }) {
+  return (
+    <div>
+      <p className="font-medium">
+        Bulk schedule: {a.count} posts, {a.source === "write" ? "each with its own caption and hashtags written by me" : "captions and hashtags from your list"}
+      </p>
+      <p className="mt-0.5 text-xs text-muted">
+        {a.firstLabel} → {a.lastLabel}
+      </p>
+      <div className="mt-1 flex flex-wrap gap-1.5">
+        {a.accounts.map((acc) => (
+          <span key={acc.id} className="inline-flex items-center gap-1 rounded border border-line-soft px-1.5 py-0.5 text-xs">
+            <PlatformMark platform={acc.platform} /> {acc.name} <span className="text-faint">({privacyLabel(acc.platform, acc.privacy)})</span>
+          </span>
+        ))}
+      </div>
+      {a.brief && <p className="mt-1 text-xs text-muted">Caption brief: {a.brief}</p>}
+      <BulkPreview jobId={a.jobId} />
+    </div>
+  );
+}
+
+function BulkPreview({ jobId }: { jobId: string }) {
+  const job = useApiQuery<Job>(["publisher-job", jobId], `/api/v1/publisher/jobs/${jobId}`);
+  const first = job.data?.preview ?? [];
+  if (!first.length) return null;
+  return (
+    <details className="mt-1.5 text-xs">
+      <summary className="cursor-pointer text-violet-soft">First {first.length} posts</summary>
+      <ul className="mt-1 space-y-1">
+        {first.map((p, i) => (
+          <li key={i} className="rounded border border-line-soft px-2 py-1">
+            <span className="text-muted">{new Date(p.when).toLocaleString()} · {p.mediaName}</span>
+            {p.caption ? <span className="block line-clamp-2 whitespace-pre-wrap">{p.caption}</span> : <span className="block text-faint">Caption written after you approve</span>}
+            {p.hashtags.length > 0 && <span className="block text-violet-soft">{p.hashtags.map((h) => `#${h}`).join(" ")}</span>}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** Live progress of a running bulk schedule; while this page is open it also does the work, a batch at a time. */
+function BulkProgress({ jobId, onOpenPost }: { jobId: string; onOpenPost: (id: string) => void }) {
+  void onOpenPost;
+  const qc = useQueryClient();
+  const job = useApiQuery<Job>(["publisher-job", jobId], `/api/v1/publisher/jobs/${jobId}`);
+  const status = job.data?.status;
+  const running = status === "writing" || status === "scheduling";
+  React.useEffect(() => {
+    if (!running) return;
+    let alive = true;
+    (async () => {
+      let wait = 300;
+      while (alive) {
+        try {
+          const next = await api.post<Job>(`/api/v1/publisher/jobs/${jobId}/step`);
+          qc.setQueryData(["publisher-job", jobId], next);
+          if (next.status !== "writing" && next.status !== "scheduling") {
+            qc.invalidateQueries({ queryKey: ["posts"] });
+            qc.invalidateQueries({ queryKey: ["publisher"] });
+            break;
+          }
+          wait = next.error ? 15_000 : 300;
+        } catch {
+          wait = 15_000;
+        }
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [running, jobId, qc]);
+  const cancel = useAction(() => api.post(`/api/v1/publisher/jobs/${jobId}/cancel`), { invalidate: [["publisher-job", jobId]], success: "Stopped. Posts already scheduled stay scheduled." });
+  const j = job.data;
+  if (!j) return null;
+  const pct = Math.round(((j.status === "writing" ? j.written / 2 : j.total / 2 + (j.scheduled + j.failed) / 2) / Math.max(1, j.total)) * 100);
+  return (
+    <div className="mt-2 space-y-1.5">
+      <div className="h-2 overflow-hidden rounded bg-ink-2" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Bulk schedule progress">
+        <div className={cn("h-full transition-all", j.status === "failed" || j.status === "cancelled" ? "bg-danger" : "bg-violet")} style={{ width: `${j.status === "done" ? 100 : pct}%` }} />
+      </div>
+      <p className="text-xs text-muted">
+        {j.status === "writing" && `Writing captions: ${j.written} of ${j.total}`}
+        {j.status === "scheduling" && `Scheduling: ${j.scheduled + j.failed} of ${j.total}`}
+        {j.status === "done" && `Done: ${j.scheduled} of ${j.total} scheduled${j.failed ? `, ${j.failed} couldn't be scheduled` : ""}`}
+        {j.status === "failed" && `None of the ${j.total} posts could be scheduled`}
+        {j.status === "cancelled" && `Stopped: ${j.scheduled} scheduled before stopping`}
+        {j.error && running && ` · Last batch failed, retrying: ${j.error}`}
+      </p>
+      {j.failures.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-danger">Posts that couldn&apos;t be scheduled</summary>
+          <ul className="mt-1 space-y-0.5">
+            {j.failures.map((f, i) => <li key={i}>{new Date(f.when).toLocaleString()} · {f.mediaName}: {f.error}</li>)}
+          </ul>
+        </details>
+      )}
+      {running && (
+        <Button size="sm" variant="ghost" onClick={() => cancel.mutate(undefined)} loading={cancel.isPending}>
+          <Ban /> Stop
+        </Button>
       )}
     </div>
   );

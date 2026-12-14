@@ -112,6 +112,31 @@ export const publisherMessages = pgTable(
   (t) => [index("publisher_messages_user_idx").on(t.userId, t.createdAt)],
 );
 
+/** A bulk plan from the Publishing Manager (up to 1,000 posts), carried out a batch at a time. */
+export const publisherJobs = pgTable(
+  "publisher_jobs",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id"),
+    status: text("status").$type<"proposed" | "writing" | "scheduling" | "done" | "failed" | "cancelled" | "dismissed">().notNull().default("proposed"),
+    source: text("source").$type<"pasted" | "write">().notNull(),
+    brief: text("brief"),
+    timezone: text("timezone").notNull().default("UTC"),
+    accounts: jsonb("accounts").$type<unknown[]>().notNull(),
+    items: jsonb("items").$type<unknown[]>().notNull(),
+    total: integer("total").notNull(),
+    written: integer("written").notNull().default(0),
+    scheduled: integer("scheduled").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    error: text("error"),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("publisher_jobs_user_idx").on(t.userId, t.createdAt)],
+);
+
 /** A computer the user connected to answer AI prompts with their own tools (Claude Code, Ollama). */
 export const aiRunners = pgTable(
   "ai_runners",
