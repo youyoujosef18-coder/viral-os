@@ -30,11 +30,13 @@ export const accountSettingsSchema = z.object({
           disableStitch: z.boolean().optional(),
           isAiGenerated: z.boolean().optional(),
           /** How posts reach TikTok: VIRAL OS's own TikTok app (inbox drafts until it's audited) or Upload-Post. */
-          via: z.enum(["app", "upload-post", "lime-social"]).optional(),
+          via: z.enum(["app", "upload-post", "lime-social", "zernio"]).optional(),
           /** The Upload-Post profile ("user") this TikTok account is connected to. */
           uploadPostProfile: z.string().trim().max(100).optional(),
           /** The TikTok username this account is connected with in Lime Social. */
           limeSocialUsername: z.string().trim().max(100).optional(),
+          /** The TikTok username (or Zernio account id) this account is connected with in Zernio. */
+          zernioUsername: z.string().trim().max(100).optional(),
         })
         .optional(),
       instagram: z.object({ shareToFeed: z.boolean().optional() }).optional(),

@@ -404,3 +404,78 @@ describe("TikTok through Lime Social", () => {
     }
   });
 });
+
+describe("TikTok through Zernio", () => {
+  it("finds the account by username, posts publicly with consent flags, then confirms from the post endpoint", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { zernioPublish } = await import("@/lib/providers/platforms/zernio");
+    const prev = process.env.ZERNIO_API_KEY;
+    process.env.ZERNIO_API_KEY = "z-key";
+    resetEnvCache();
+    try {
+      let leg: Record<string, unknown> = { platform: "tiktok", status: "processing" };
+      const calls = mockFetch((c) => {
+        if (c.url.startsWith("https://zernio.com/api/v1/accounts")) return json({ data: [{ id: "acc_other", platform: "tiktok", username: "someone" }, { id: "acc_1", platform: "tiktok", username: "jooe424" }] });
+        if (c.url === "https://zernio.com/api/v1/posts" && c.method === "POST") return json({ message: "ok", post: { _id: "p1", status: "processing", platforms: [leg] } }, 201);
+        if (c.url === "https://zernio.com/api/v1/posts/p1") return json({ id: "p1", platforms: [leg] });
+        throw new Error(`unexpected ${c.method} ${c.url}`);
+      });
+      let ref: Record<string, unknown> | null = null;
+      const inp = input({ privacy: "PUBLIC_TO_EVERYONE", options: { disableDuet: true } });
+      inp.saveUploadRef = async (r: Record<string, unknown>) => {
+        ref = r;
+        inp.uploadRef = r;
+      };
+      const first = await zernioPublish(inp, "@jooe424");
+      expect(first).toMatchObject({ state: "processing", uploadRef: { via: "zernio", postId: "p1" } });
+      const post = calls.find((c) => c.method === "POST")!;
+      expect(post.headers.authorization).toBe("Bearer z-key");
+      expect(post.headers["idempotency-key"]).toMatch(/^viralos-/);
+      expect(JSON.parse(String(post.body))).toMatchObject({
+        content: "Caption #a #b",
+        mediaItems: [{ type: "video", url: "https://cdn.test/media.mp4" }],
+        platforms: [{ platform: "tiktok", accountId: "acc_1" }],
+        tiktokSettings: { privacy_level: "PUBLIC_TO_EVERYONE", allow_duet: false, allow_comment: true, content_preview_confirmed: true, express_consent_given: true },
+        publishNow: true,
+      });
+      leg = { platform: "tiktok", status: "published", platformPostId: "777", platformPostUrl: "https://www.tiktok.com/@jooe424/video/777" };
+      expect(await zernioPublish(inp, "jooe424")).toMatchObject({ state: "published", providerPostId: "777", url: "https://www.tiktok.com/@jooe424/video/777" });
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+      expect(ref).toMatchObject({ postId: "p1" });
+    } finally {
+      process.env.ZERNIO_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+
+  it("names a missing account, reports failures, and resends after TikTok's daily limit", async () => {
+    const { resetEnvCache } = await import("@/lib/env");
+    const { zernioPublish } = await import("@/lib/providers/platforms/zernio");
+    const prev = process.env.ZERNIO_API_KEY;
+    delete process.env.ZERNIO_API_KEY;
+    resetEnvCache();
+    try {
+      expect(await zernioPublish(input(), "joe").catch((e) => e.opts)).toMatchObject({ userAction: true, code: "zernio_not_configured" });
+      process.env.ZERNIO_API_KEY = "k";
+      resetEnvCache();
+      mockFetch(() => json({ data: [{ id: "a", platform: "tiktok", username: "other" }] }));
+      const missing = await zernioPublish(input(), "joe").catch((e) => e);
+      expect(missing.opts.code).toBe("zernio_account_missing");
+      expect(missing.message).toContain("connected: other");
+      mockFetch(() => json({ id: "p", platforms: [{ platform: "tiktok", status: "failed", error: { message: "video too short" } }] }));
+      const failed = await zernioPublish(input({ uploadRef: { via: "zernio", postId: "p" } }), "joe").catch((e) => e);
+      expect(failed.message).toContain("video too short");
+      expect(failed.opts.userAction).toBe(true);
+      let saved: Record<string, unknown> | null = null;
+      mockFetch(() => json({ id: "p", platforms: [{ platform: "tiktok", status: "failed", error: { message: "spam_risk_too_many_posts" } }] }));
+      const inp = input({ uploadRef: { via: "zernio", postId: "p" } });
+      inp.saveUploadRef = async (r: Record<string, unknown>) => void (saved = r);
+      const limited = await zernioPublish(inp, "joe").catch((e) => e);
+      expect(limited.opts).toMatchObject({ retryable: true, code: "zernio_rate_limited" });
+      expect(saved).toEqual({ via: "zernio" });
+    } finally {
+      process.env.ZERNIO_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+});

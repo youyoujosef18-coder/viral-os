@@ -6,6 +6,7 @@ import { storage } from "../storage";
 import { getAdapter } from "../providers/platforms";
 import { uploadPostPublish } from "../providers/platforms/upload-post";
 import { limeSocialPublish } from "../providers/platforms/lime-social";
+import { zernioPublish } from "../providers/platforms/zernio";
 import { ProviderError } from "../providers/http";
 import type { MediaSource, Platform, PublishInput, PublishOutcome } from "../providers/platforms/types";
 import { getValidAccessToken, markConnectionError } from "./connections";
@@ -445,11 +446,13 @@ async function processTargetUnmetered(targetId: string, mode: "publish" | "poll"
     // TikTok app. A post already sent through one keeps following it even if the setting changes later.
     const tiktokSettings = (conn.settings as AccountSettings | null)?.posting?.tiktok;
     const refVia = (currentRef as { via?: string } | null)?.via;
-    const via = t.platform === "tiktok" ? (refVia === "upload-post" || refVia === "lime-social" ? refVia : tiktokSettings?.via) : undefined;
+    const via = t.platform === "tiktok" ? (refVia === "upload-post" || refVia === "lime-social" || refVia === "zernio" ? refVia : tiktokSettings?.via) : undefined;
     const outcome: PublishOutcome = via === "upload-post"
       ? await uploadPostPublish(input, tiktokSettings?.uploadPostProfile ?? "")
       : via === "lime-social"
         ? await limeSocialPublish(input, tiktokSettings?.limeSocialUsername ?? "")
+      : via === "zernio"
+        ? await zernioPublish(input, tiktokSettings?.zernioUsername ?? "")
       : mode === "poll"
         ? await adapter.checkStatus(input)
         : await adapter.publish(input);
