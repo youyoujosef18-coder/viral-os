@@ -160,3 +160,19 @@ describe("Gemini busy fallback", () => {
     expect(models.filter((m) => m === "gemini-flash-lite-latest")).toHaveLength(1);
   });
 });
+
+describe("empty answers", () => {
+  it("asks OpenRouter again, then moves on, when a model returns no text", async () => {
+    Object.assign(process.env, { AI_PROVIDER: "openrouter", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q", GEMINI_API_KEY: "" });
+    resetEnvCache();
+    const hosts: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      hosts.push(url.includes("openrouter") ? "openrouter" : "groq");
+      return url.includes("openrouter") ? reply("<think>long thoughts with no answer") : reply("groq answer");
+    });
+    const res = await generatePlain({ system: "s", prompt: "p" });
+    expect(res).toMatchObject({ text: "groq answer", provider: "groq" });
+    expect(hosts).toEqual(["openrouter", "openrouter", "groq"]);
+  });
+});

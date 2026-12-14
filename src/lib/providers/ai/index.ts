@@ -98,9 +98,12 @@ class CompatProvider implements AIProvider {
           { role: "user", content: prompt },
         ],
       });
-    let res;
+    let res: Awaited<ReturnType<typeof ask>>;
     try {
       res = await ask(this.model);
+      // OpenRouter's free router sometimes lands on a reasoning model that spends the whole budget thinking
+      // and returns no answer; asking again usually lands on another model.
+      if (this.name === "openrouter" && !cleanAnswer(res.choices[0]?.message?.content)) res = await ask(this.model);
     } catch (err) {
       // Gemini's newest Flash model is often "experiencing high demand" (503); the Lite model usually answers.
       const fallback = this.name === "gemini" && (err as { status?: number }).status === 503 && this.model !== GEMINI_BUSY_FALLBACK ? GEMINI_BUSY_FALLBACK : null;
@@ -112,10 +115,17 @@ class CompatProvider implements AIProvider {
       }
     }
     this.lastUsage = { inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null };
-    const text = res.choices[0]?.message?.content ?? "";
-    // Some open models think out loud in <think> tags before answering.
-    return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    return cleanAnswer(res.choices[0]?.message?.content);
   }
+}
+
+/** The model's answer without "thinking" it wrapped in <think> tags (some open models do this). */
+function cleanAnswer(text: string | null | undefined) {
+  return (text ?? "")
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .replace(/^[\s\S]*<\/think>/, "") // closing tag without its opening one
+    .replace(/^\s*<think>[\s\S]*$/, "") // thinking that never finished: no answer
+    .trim();
 }
 
 /** Vercel AI Gateway (OpenAI-compatible). The credential is read per call because the OIDC token rotates. */
@@ -234,6 +244,8 @@ async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts
   for (const ai of await orderByHealth(providers)) {
     try {
       const text = await withTimeout(ai.generateText(p), providerTimeoutMs(p.maxTokens), ai.name);
+      // An empty answer is a failure: try the next provider instead of handing "" to the caller.
+      if (!text.trim()) throw Object.assign(new Error(`${ai.name} returned an empty answer`), { status: 502 });
       await meterCall(ai);
       await recordAIHealth(ai.name, true, { model: ai.model });
       if (failures.length) logger.warn("AI provider fallback used", { used: ai.name, failed: failures });
