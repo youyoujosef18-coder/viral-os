@@ -40,7 +40,15 @@ export async function http(url: string, init: RequestInit & { timeoutMs?: number
     if (cost) await recordUsage("youtube_units", cost.units, { detail: { bucket: cost.bucket, path: new URL(url).pathname } });
     return res;
   } catch (err) {
-    throw new ProviderError(`Network error calling ${new URL(url).host}: ${(err as Error).message}`, { retryable: true });
+    const host = new URL(url).host;
+    const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+    const code = cause?.code ?? "";
+    if (/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) {
+      // The service's own HTTPS certificate is broken (e.g. expired). Never skip verification: the request carries API keys.
+      throw new ProviderError(`${host} has a broken security certificate (${code}), so it can't be reached safely. This is on that service's side; it will retry automatically once they fix it.`, { retryable: true, code: "tls_certificate_invalid" });
+    }
+    const detail = code ? `${(err as Error).message} (${code})` : (err as Error).message;
+    throw new ProviderError(`Network error calling ${host}: ${detail}`, { retryable: true });
   } finally {
     clearTimeout(timer);
   }

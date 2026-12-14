@@ -22,6 +22,10 @@ type Target = typeof schema.postTargets.$inferSelect;
 type Status = Target["status"];
 
 export const MAX_ATTEMPTS = 5;
+/** Errors meaning the posting service itself is down; retried every OUTAGE_RETRY_MS for OUTAGE_WAIT_MS. */
+export const OUTAGE_CODES = ["tls_certificate_invalid"];
+export const OUTAGE_RETRY_MS = 30 * 60_000;
+export const OUTAGE_WAIT_MS = 24 * 3600_000;
 /** Drafts waiting in the user's app (e.g. TikTok inbox) are checked this often, for this long. */
 const USER_CHECK_MS = 20 * 60_000;
 const USER_WAIT_MS = 3 * 24 * 3600_000;
@@ -507,8 +511,12 @@ async function applyFailure(t: Target, err: unknown): Promise<ProcessResult> {
 
   // Unknown (non-provider) errors are retried: they're typically infrastructure hiccups.
   const retryable = pe ? !!pe.opts.retryable : true;
-  if (retryable && t.attempts < MAX_ATTEMPTS) {
-    const delay = backoffMs(t.attempts);
+  // A posting service that's down on its side (e.g. its certificate expired) gets more time than the
+  // usual 5 quick retries: try every 30 minutes for up to a day after the post was due.
+  const dueAt = (t.scheduledAt ?? t.createdAt).getTime();
+  const outage = !!pe && OUTAGE_CODES.includes(pe.opts.code ?? "") && Date.now() - dueAt < OUTAGE_WAIT_MS;
+  if (retryable && (t.attempts < MAX_ATTEMPTS || outage)) {
+    const delay = t.attempts >= MAX_ATTEMPTS ? OUTAGE_RETRY_MS : backoffMs(t.attempts);
     const next = new Date(Date.now() + delay);
     // Processing targets keep polling; upload targets go back to the queue and resume from the saved upload state.
     const status: Status = t.status === "processing" ? "processing" : "queued";

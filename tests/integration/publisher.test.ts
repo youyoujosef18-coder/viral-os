@@ -377,3 +377,37 @@ describe("TikTok accounts set to Lime Social", () => {
     }
   });
 });
+
+describe("A posting service that is down", () => {
+  it("keeps retrying every 30 minutes past the usual 5 attempts instead of failing the post", async () => {
+    const { setFetchForTests } = await import("@/lib/providers/http");
+    const { resetEnvCache } = await import("@/lib/env");
+    const { createPost, queuePost, processTarget, getPostDetail, MAX_ATTEMPTS } = await import("@/lib/services/publishing");
+    const { user, tt, video } = await setup();
+    await serviceDb().update(schema.platformConnections).set({ settings: { posting: { tiktok: { via: "lime-social", limeSocialUsername: "joe" } } } }).where(eq(schema.platformConnections.id, tt.id));
+    const prev = process.env.LIME_SOCIAL_API_KEY;
+    process.env.LIME_SOCIAL_API_KEY = "k";
+    resetEnvCache();
+    setFetchForTests(async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "CERT_HAS_EXPIRED" } });
+    });
+    try {
+      const post = await createPost(user.id, { title: "P", baseCaption: "hi", mediaAssetId: video.id, targets: [{ connectionId: tt.id, caption: "", hashtags: [], privacy: "PUBLIC_TO_EVERYONE" }] });
+      await queuePost(user.id, post.id, {});
+      let d = await getPostDetail(user.id, post.id);
+      const id = d.targets[0].id;
+      await serviceDb().update(schema.postTargets).set({ attempts: MAX_ATTEMPTS + 2 }).where(eq(schema.postTargets.id, id));
+      const before = Date.now();
+      await processTarget(id, "publish");
+      d = await getPostDetail(user.id, post.id);
+      expect(d.targets[0].status).toBe("queued");
+      expect(d.targets[0].lastError).toContain("broken security certificate");
+      const [row] = await serviceDb().select().from(schema.postTargets).where(eq(schema.postTargets.id, id));
+      expect(row.nextAttemptAt!.getTime() - before).toBeGreaterThanOrEqual(29 * 60_000);
+    } finally {
+      setFetchForTests(null);
+      process.env.LIME_SOCIAL_API_KEY = prev;
+      resetEnvCache();
+    }
+  });
+});
