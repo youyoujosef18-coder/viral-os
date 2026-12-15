@@ -3,6 +3,8 @@ import { z } from "zod";
 import { schema, serviceDb, withUser } from "../db/client";
 import { generateStructured, isAIConfigured } from "../providers/ai";
 import { BrowserAIRequiredError } from "./browser-ai";
+import { browserAIContext } from "../ai-context";
+import { onlineRunner } from "./runner";
 import { ApiError, notFound } from "../api/errors";
 import { notify } from "./notifications";
 import { logActivity } from "./activity";
@@ -144,6 +146,80 @@ function runsText(m: Member, runs: Run[]) {
     .join("\n");
 }
 
+type ReviewData = z.infer<typeof aiReviewSchema>;
+
+/** Claude on the user's computer: the whole team in one call (it handles long, structured answers well). */
+async function wholeTeamReview(prompt: string): Promise<{ data: ReviewData; provider: string }> {
+  const res = await generateStructured(aiReviewSchema, { system: SYSTEM, prompt, shapeHint: SHAPE, maxTokens: 6000, temperature: 0.3, preferClaude: true });
+  return { data: res.data, provider: `${res.provider}/${res.model}` };
+}
+
+const memberSchema = aiReviewSchema.shape.members.element.omit({ id: true });
+const MEMBER_SHAPE = `{ "grade": "A|B|C|D", "review": "What they delivered and how good it was, with evidence from the runs", "strengths": "…", "improve": "The one thing to improve next", "upgrade": { "instructions": "full new text or null", "task": "full new text or null", "criteria": "full new text or null", "minScore": 7 } | null, "why": "why the upgrade helps, or null" }`;
+const summarySchema = aiReviewSchema.pick({ summary: true, priorities: true });
+/** Server models get ~4 minutes in all (functions stop at 5). */
+const SERVER_BUDGET_MS = 230_000;
+
+/** Grade from the numbers alone, when no model could review a member in time. */
+function gradeFromData(rs: Run[]): "A" | "B" | "C" | "D" {
+  const scored = rs.filter((r) => r.score !== null);
+  if (!scored.length) return rs.length ? "C" : "D";
+  const avg = scored.reduce((a, r) => a + (r.score ?? 0), 0) / scored.length;
+  return avg >= 8.5 ? "A" : avg >= 7 ? "B" : avg >= 5 ? "C" : "D";
+}
+
+/**
+ * Server models (often free ones): a short call per member who worked this period, a few at a time, then a
+ * short summary. Members without work are graded from the data, with no call. Each answer is small enough
+ * for slow free models, and the whole review fits in one server function.
+ */
+async function memberByMemberReview(header: string, members: Member[], byMember: Map<string, Run[]>, memberText: (m: Member) => string): Promise<{ data: ReviewData; provider: string }> {
+  const started = Date.now();
+  const out: ReviewData["members"] = [];
+  const providers = new Set<string>();
+  const active = members.filter((m) => byMember.get(m.id)!.length);
+  for (const m of members.filter((x) => !byMember.get(x.id)!.length)) {
+    out.push({ id: m.id, grade: "D", review: m.enabled ? "No work in this period. Run their task (or give them a schedule) so the CEO has something to review." : "Paused: no work in this period.", strengths: "", improve: m.enabled ? "Deliver at least one result before the next review." : "", upgrade: null, why: null });
+  }
+  for (let i = 0; i < active.length; i += 4) {
+    if (Date.now() - started > SERVER_BUDGET_MS - 70_000) {
+      for (const m of active.slice(i)) out.push({ id: m.id, grade: gradeFromData(byMember.get(m.id)!), review: "Graded from scores only: the review ran out of time before the CEO could read this member's work.", strengths: "", improve: "", upgrade: null, why: null });
+      break;
+    }
+    await Promise.all(
+      active.slice(i, i + 4).map(async (m) => {
+        try {
+          const res = await generateStructured(memberSchema, { system: SYSTEM, prompt: `${header}\nReview this one team member:\n${memberText(m)}`, shapeHint: MEMBER_SHAPE, maxTokens: 1500, temperature: 0.3, preferClaude: true });
+          providers.add(`${res.provider}/${res.model}`);
+          out.push({ id: m.id, ...res.data });
+        } catch (err) {
+          if (err instanceof BrowserAIRequiredError) throw err;
+          logger.warn("ceo: member review failed", { agentId: m.id, err: (err as Error).message });
+          out.push({ id: m.id, grade: gradeFromData(byMember.get(m.id)!), review: "Graded from scores only: no AI model could review this member's work just now.", strengths: "", improve: "", upgrade: null, why: null });
+        }
+      }),
+    );
+  }
+  if (active.length && !providers.size) throw new ApiError(502, "No AI model could review the team right now. Connect your computer (AI Team → Connect your computer) so Claude can run the review, or try again later.", "ai_provider_error");
+  let summary = "";
+  let priorities = "";
+  const lines = members.map((m) => {
+    const v = out.find((x) => x.id === m.id)!;
+    return `- ${m.name}: grade ${v.grade}. ${v.review.slice(0, 300)}${v.improve ? ` Improve: ${v.improve.slice(0, 200)}` : ""}`;
+  });
+  try {
+    const res = await generateStructured(summarySchema, { system: SYSTEM, prompt: `${header}\nYour grades for each member this period:\n${lines.join("\n")}\nWrite the team summary and the priorities every member will be told.`, shapeHint: '{ "summary": "two to four sentences", "priorities": "one or two sentences" }', maxTokens: 600, temperature: 0.3, preferClaude: true });
+    providers.add(`${res.provider}/${res.model}`);
+    summary = res.data.summary;
+    priorities = res.data.priorities;
+  } catch (err) {
+    if (err instanceof BrowserAIRequiredError) throw err;
+    const counts = (["A", "B", "C", "D"] as const).map((g) => `${out.filter((x) => x.grade === g).length} ${g}`).join(", ");
+    summary = `${active.length} of ${members.length} members delivered work this period (${counts}).`;
+  }
+  return { data: { summary, priorities, members: out }, provider: [...providers].join(", ") || "computed from scores" };
+}
+
 /** Run the CEO's review now. Awards XP and levels at once; upgrades are proposed (or applied with auto-apply). */
 export async function runCeoReview(userId: string, trigger: "manual" | "daily" = "manual") {
   const state = await getCeoState(userId);
@@ -179,34 +255,34 @@ async function review(userId: string, state: typeof schema.ceoState.$inferSelect
   );
   const byMember = new Map(members.map((m) => [m.id, runs.filter((r) => r.agentId === m.id)]));
 
-  const prompt = [
+  const memberText = (m: Member) => {
+    const rs = byMember.get(m.id)!;
+    const scored = rs.filter((r) => r.score !== null);
+    return [
+      `- id=${m.id} | ${m.name} (${m.role}) | level ${m.level} ${levelTitle(m.level)} | ${m.enabled ? "active" : "paused"} | schedule ${m.schedule} | pass mark ${m.minScore}/10`,
+      `  instructions: ${m.instructions.slice(0, 1200)}`,
+      `  task: ${(m.task ?? "").slice(0, 800)}`,
+      `  pass criteria: ${(m.criteria ?? "").slice(0, 600)}`,
+      `  this period: ${rs.length} runs, ${rs.filter((r) => r.approved).length} approved${scored.length ? `, average score ${(scored.reduce((a, r) => a + (r.score ?? 0), 0) / scored.length).toFixed(1)}` : ""}`,
+      runsText(m, rs),
+    ].join("\n");
+  };
+  const header = [
     `Review period: ${periodStart.toISOString().slice(0, 16)} to ${periodEnd.toISOString().slice(0, 16)} UTC.`,
     state.directives ? `The creator's directives: ${state.directives}` : "The creator has given no directives yet.",
     state.priorities ? `Your previous priorities: ${state.priorities}` : "",
-    "Team members:",
-    ...members.map((m) => {
-      const rs = byMember.get(m.id)!;
-      const scored = rs.filter((r) => r.score !== null);
-      return [
-        `- id=${m.id} | ${m.name} (${m.role}) | level ${m.level} ${levelTitle(m.level)} | ${m.enabled ? "active" : "paused"} | schedule ${m.schedule} | pass mark ${m.minScore}/10`,
-        `  instructions: ${m.instructions.slice(0, 1200)}`,
-        `  task: ${(m.task ?? "").slice(0, 800)}`,
-        `  pass criteria: ${(m.criteria ?? "").slice(0, 600)}`,
-        `  this period: ${rs.length} runs, ${rs.filter((r) => r.approved).length} approved${scored.length ? `, average score ${(scored.reduce((a, r) => a + (r.score ?? 0), 0) / scored.length).toFixed(1)}` : ""}`,
-        runsText(m, rs),
-      ].join("\n");
-    }),
   ]
     .filter(Boolean)
     .join("\n");
 
-  const res = await generateStructured(aiReviewSchema, { system: SYSTEM, prompt, shapeHint: SHAPE, maxTokens: 6000, temperature: 0.3, preferClaude: true });
-  const provider = `${res.provider}/${res.model}`;
+  const browser = browserAIContext();
+  const viaComputer = !!browser?.remote && !browser.runner && !!(await onlineRunner(userId));
+  const { data, provider } = viaComputer ? await wholeTeamReview(`${header}\nTeam members:\n${members.map(memberText).join("\n")}`) : await memberByMemberReview(header, members, byMember, memberText);
 
   const items: CeoItem[] = [];
   const levelUps: string[] = [];
   for (const m of members) {
-    const verdict = res.data.members.find((x) => x.id === m.id);
+    const verdict = data.members.find((x) => x.id === m.id);
     const rs = byMember.get(m.id)!;
     const scored = rs.filter((r) => r.score !== null);
     const grade = verdict?.grade ?? (rs.length ? "C" : "D");
@@ -241,9 +317,9 @@ async function review(userId: string, state: typeof schema.ceoState.$inferSelect
   const hasUpgrades = items.some((i) => i.upgradeStatus === "proposed");
   const [row] = await db
     .insert(schema.ceoReviews)
-    .values({ userId, summary: res.data.summary, priorities: res.data.priorities, items, status: hasUpgrades ? "proposed" : "no_changes", trigger, provider, periodStart, periodEnd })
+    .values({ userId, summary: data.summary, priorities: data.priorities, items, status: hasUpgrades ? "proposed" : "no_changes", trigger, provider, periodStart, periodEnd })
     .returning();
-  await db.update(schema.ceoState).set({ lastReviewAt: periodEnd, priorities: res.data.priorities || state.priorities, updatedAt: new Date() }).where(eq(schema.ceoState.userId, userId));
+  await db.update(schema.ceoState).set({ lastReviewAt: periodEnd, priorities: data.priorities || state.priorities, updatedAt: new Date() }).where(eq(schema.ceoState.userId, userId));
   await logActivity(userId, { action: "ceo.review", entityType: "ceo_review", entityId: row.id, summary: `The CEO reviewed ${members.length} team members${levelUps.length ? `; level ups: ${levelUps.join(", ")}` : ""}` });
 
   let final = row;
@@ -252,7 +328,7 @@ async function review(userId: string, state: typeof schema.ceoState.$inferSelect
   await notify(userId, {
     type: "info",
     title: `CEO review: ${items.filter((i) => i.grade === "A").length} A, ${items.filter((i) => i.grade === "B").length} B${levelUps.length ? ` · ${levelUps.length} level up${levelUps.length > 1 ? "s" : ""}` : ""}`,
-    body: upgrades ? (state.autoApply ? `${upgrades} upgrade(s) applied automatically.` : `${upgrades} upgrade(s) waiting for your approval.`) : res.data.summary.slice(0, 200),
+    body: upgrades ? (state.autoApply ? `${upgrades} upgrade(s) applied automatically.` : `${upgrades} upgrade(s) waiting for your approval.`) : data.summary.slice(0, 200),
     link: "/ceo",
   });
   return final;

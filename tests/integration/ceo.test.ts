@@ -35,15 +35,16 @@ async function teamWithWork() {
   return { user, pub, clip };
 }
 
-const verdict = (pub: string, clip: string) =>
-  JSON.stringify({
-    summary: "Publishing is strong; Clip Studio reviews are too vague.",
-    priorities: "Turn the best rendered clips into scheduled TikTok posts.",
-    members: [
-      { id: pub, grade: "A", review: "Two excellent queue reviews (9 and 8).", strengths: "Specific", improve: "Add posting times", upgrade: null },
-      { id: clip, grade: "C", review: "One run, scored 4: no ranking of clips.", strengths: "", improve: "Rank clips by score", upgrade: { instructions: "You run Clip Studio. Always rank ready clips by score and name the top three with why.", task: null, criteria: "Names the top 3 ready clips with scores; 3 next steps; uses only given data.", minScore: 8 }, why: "Its reviews fail because they never rank clips." },
-    ],
-  });
+const PUB = { grade: "A", review: "Two excellent queue reviews (9 and 8).", strengths: "Specific", improve: "Add posting times", upgrade: null };
+const CLIP = { grade: "C", review: "One run, scored 4: no ranking of clips.", strengths: "", improve: "Rank clips by score", upgrade: { instructions: "You run Clip Studio. Always rank ready clips by score and name the top three with why.", task: null, criteria: "Names the top 3 ready clips with scores; 3 next steps; uses only given data.", minScore: 8 }, why: "Its reviews fail because they never rank clips." };
+const SUMMARY = { summary: "Publishing is strong; Clip Studio reviews are too vague.", priorities: "Turn the best rendered clips into scheduled TikTok posts." };
+
+/** The whole team in one answer (Claude on the user's computer). */
+const verdict = (pub: string, clip: string) => JSON.stringify({ ...SUMMARY, members: [{ id: pub, ...PUB }, { id: clip, ...CLIP }] });
+
+/** Server models: one call per member, then the summary. */
+const perCall = (pub: string, clip: string) => (p: GenerateParams) =>
+  p.prompt.includes("Review this one team member") ? JSON.stringify(p.prompt.includes(`id=${pub}`) ? PUB : p.prompt.includes(`id=${clip}`) ? CLIP : { grade: "B", review: "ok", strengths: "", improve: "", upgrade: null }) : JSON.stringify(SUMMARY);
 
 describe("levels", () => {
   it("follow 100·(level−1)² XP", () => {
@@ -57,11 +58,13 @@ describe("levels", () => {
 describe("CEO review", () => {
   it("grades every member, awards XP and levels, sets priorities, and proposes upgrades it doesn't apply on its own", async () => {
     const { user, pub, clip } = await teamWithWork();
-    const calls = mockAI(() => verdict(pub.id, clip.id));
+    const calls = mockAI(perCall(pub.id, clip.id));
     const review = await runCeoReview(user.id);
     expect(calls[0].system).toMatch(/You are Claude, the CEO/);
-    expect(calls[0].prompt).toContain("score 4/10");
-    expect(calls[0].prompt).toContain("Didn't name the strongest clips");
+    // One short call per member who worked, then the summary; members without work cost no call.
+    expect(calls).toHaveLength(3);
+    expect(calls.some((c) => c.prompt.includes("score 4/10") && c.prompt.includes("Didn't name the strongest clips"))).toBe(true);
+    expect(calls[2].prompt).toContain("Your grades for each member this period");
     expect(review.status).toBe("proposed");
     expect(review.provider).toBe("mock/m1");
     const items = review.items as CeoItem[];
@@ -87,7 +90,7 @@ describe("CEO review", () => {
 
   it("applies an upgrade on approval and can undo it", async () => {
     const { user, pub, clip } = await teamWithWork();
-    mockAI(() => verdict(pub.id, clip.id));
+    mockAI(perCall(pub.id, clip.id));
     const review = await runCeoReview(user.id);
     const applied = await applyUpgrades(user.id, review.id, clip.id);
     expect(applied.status).toBe("applied");
@@ -104,25 +107,28 @@ describe("CEO review", () => {
 
   it("dismisses upgrades, applies them itself with auto-apply, and follows the user's directives", async () => {
     const { user, pub, clip } = await teamWithWork();
-    mockAI(() => verdict(pub.id, clip.id));
+    mockAI(perCall(pub.id, clip.id));
     const first = await runCeoReview(user.id);
     expect((await dismissUpgrades(user.id, first.id)).status).toBe("dismissed");
 
     await updateCeoSettings(user.id, { autoApply: true, directives: "Grow TikTok first. Post in French and Arabic." });
+    // New work since the first review.
+    await serviceDb().insert(schema.agentRuns).values({ userId: user.id, agentId: clip.id, input: "t", output: "Clips again", status: "succeeded", score: 5, approved: false, review: "Still no ranking." });
     expect(await buildTeamContext(user.id)).toContain("Directives from the creator (always follow): Grow TikTok first.");
-    const calls = mockAI(() => verdict(pub.id, clip.id));
+    const calls = mockAI(perCall(pub.id, clip.id));
     const second = await runCeoReview(user.id);
     expect(calls[0].prompt).toContain("Grow TikTok first");
     expect(second.status).toBe("applied");
     const [row] = await serviceDb().select().from(schema.agents).where(eq(schema.agents.id, clip.id));
     expect(row.minScore).toBe(8);
-    // The second review only counts work since the first one: no runs, so only nothing-done XP.
-    expect((second.items as CeoItem[]).find((i) => i.agentId === pub.id)!.runs).toBe(0);
+    // The second review only counts work since the first one.
+    expect((second.items as CeoItem[]).find((i) => i.agentId === pub.id)).toMatchObject({ runs: 0, grade: "D", xpAwarded: 0 });
+    expect((second.items as CeoItem[]).find((i) => i.agentId === clip.id)!.runs).toBe(1);
   });
 
   it("runs once a day for users whose CEO is on, one review at a time, and not when it's off", async () => {
     const { user, pub, clip } = await teamWithWork();
-    mockAI(() => verdict(pub.id, clip.id));
+    mockAI(perCall(pub.id, clip.id));
     await updateCeoSettings(user.id, {});
     expect(await runDueCeoReviews({ budgetMs: 60_000, max: 50 })).toBeGreaterThanOrEqual(1);
     const reviews = await serviceDb().select().from(schema.ceoReviews).where(eq(schema.ceoReviews.userId, user.id));
@@ -139,6 +145,26 @@ describe("CEO review", () => {
     expect(await buildTeamContext(user.id)).not.toContain("Company direction");
   });
 
+  it("grades a member from the scores when no model can review them, and says so", async () => {
+    const { user, pub, clip } = await teamWithWork();
+    const answer = perCall(pub.id, clip.id);
+    mockAI((p) => {
+      if (p.prompt.includes(`id=${clip.id}`)) throw Object.assign(new Error("upstream 500"), { status: 500 });
+      return answer(p);
+    });
+    const review = await runCeoReview(user.id);
+    const c = (review.items as CeoItem[]).find((i) => i.agentId === clip.id)!;
+    expect(c).toMatchObject({ grade: "D", upgradeStatus: "none", review: expect.stringMatching(/Graded from scores only/) });
+    expect((review.items as CeoItem[]).find((i) => i.agentId === pub.id)!.grade).toBe("A");
+    // When nothing can answer at all, nothing is saved and the user is told how to fix it.
+    const other = await teamWithWork();
+    mockAI(() => {
+      throw Object.assign(new Error("down"), { status: 500 });
+    });
+    await expect(runCeoReview(other.user.id)).rejects.toThrow(/Connect your computer/);
+    expect(await serviceDb().select().from(schema.ceoReviews).where(eq(schema.ceoReviews.userId, other.user.id))).toHaveLength(0);
+  });
+
   it("needs a team", async () => {
     const user = await createUser();
     mockAI(() => "{}");
@@ -147,7 +173,7 @@ describe("CEO review", () => {
 
   it("asks Claude on the user's computer first when started from the browser", async () => {
     const { user, pub, clip } = await teamWithWork();
-    const cloud = mockAI(() => verdict(pub.id, clip.id));
+    const cloud = mockAI(perCall(pub.id, clip.id));
     const { token } = await createRunner(user.id, "Joe's PC");
     const auth = (await authenticateRunner(token))!;
     await pollRunner(auth, "claude-code 2.1");
