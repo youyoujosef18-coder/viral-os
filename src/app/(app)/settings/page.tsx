@@ -134,7 +134,7 @@ function ConnectionsTab() {
               {p.configured ? (
                 <div className="mt-auto space-y-2">
                   <a href={`/api/oauth/${p.platform}/start`} className="block"><Button variant={mine.length ? "secondary" : "primary"} className="w-full"><PlugZap /> {mine.length ? "Connect another account" : `Connect ${p.name}`}</Button></a>
-                  <p className="text-xs leading-relaxed text-faint">{mine.length ? `${mine.length} connected. No limit on accounts. ` : "Connect as many accounts as you like. "}{ADD_ACCOUNT_HINT[p.platform] ?? ""}</p>
+                  <p className="text-xs leading-relaxed text-faint">{mine.length ? `${mine.length} connected.${p.platform === "tiktok" ? "" : " No limit on accounts."} ` : p.platform === "tiktok" ? "" : "Connect as many accounts as you like. "}{ADD_ACCOUNT_HINT[p.platform] ?? ""}</p>
                 </div>
               ) : (
                 <div className="mt-auto space-y-3">
@@ -172,7 +172,7 @@ function ConnectionsTab() {
 // How to add a second account on each platform's own sign-in page.
 const ADD_ACCOUNT_HINT: Record<string, string> = {
   youtube: "Google asks which account or channel to use each time.",
-  tiktok: "To add a different TikTok account, switch accounts on TikTok's page (or log out of TikTok in this browser first).",
+  tiktok: "To add a different TikTok account, switch accounts on TikTok's page (or log out of TikTok in this browser first). If TikTok says \"non_sandbox_target\", your TikTok app is still in Sandbox: add the account first in the TikTok developer portal (your app → Sandbox → Sandbox settings → Target users → Add account, up to 10 accounts), or get the app approved by TikTok for any number of accounts.",
   instagram: "Instagram asks you to log in each time, so you can pick a different account.",
 };
 
