@@ -87,6 +87,12 @@ const schema = z.object({
   /** Bearer key for a hosted OpenShorts account (osk_...); self-hosted instances need none. */
   OPENSHORTS_API_KEY: optional,
 
+  /** Microsoft Azure Speech (official; free F0 tier) for the CEO's Ultron voice: key and region, e.g. westeurope. */
+  AZURE_SPEECH_KEY: optional,
+  AZURE_SPEECH_REGION: optional,
+  /** Azure neural voice for the CEO's English replies; OpenUltron's Ultron uses en-US-ChristopherNeural. */
+  ULTRON_VOICE: optional,
+
   INSTAGRAM_APP_ID: optional,
   INSTAGRAM_APP_SECRET: optional,
   INSTAGRAM_GRAPH_VERSION: z.string().default("v25.0"),

@@ -9,6 +9,7 @@ import { api, errorText } from "@/lib/client/api";
 import { useAction, useApiQuery, useMe } from "@/lib/client/hooks";
 import { Button, ConfirmDialog, ErrorState, Select, SkeletonRows, Switch, Textarea } from "@/components/ui/primitives";
 import { cn, fmtRelative } from "@/lib/client/utils";
+import { fetchUltronAudio, playUltron, unlockUltronAudio, type UltronPlayback } from "./ultron-voice";
 
 type PlanAction =
   | { type: "run_review" }
@@ -17,7 +18,7 @@ type PlanAction =
   | { type: "apply_upgrades" | "dismiss_upgrades"; reviewId: string; agentId: string | null; agentName: string | null; count: number };
 type ActionResult = { ok: boolean; message: string };
 type Message = { id: string; role: "user" | "assistant"; content: string; via: "text" | "voice"; plan: PlanAction[] | null; planStatus: "proposed" | "done" | "dismissed" | "partial" | null; result: ActionResult[] | null; provider: string | null; createdAt: string };
-type ChatData = { ceo: { enabled: boolean; members: number; teamLevel: number; priorities: string }; serverTranscription: boolean; messages: Message[] };
+type ChatData = { ceo: { enabled: boolean; members: number; teamLevel: number; priorities: string }; serverTranscription: boolean; ultronVoice: boolean; messages: Message[] };
 
 /** Any page can open the chat: window.dispatchEvent(new Event(OPEN_CEO_CHAT)). */
 export const OPEN_CEO_CHAT = "vos:open-ceo-chat";
@@ -27,6 +28,13 @@ const LANGS = [
   { value: "fr-FR", label: "Français" },
   { value: "en-US", label: "English" },
   { value: "ar-DZ", label: "العربية" },
+] as const;
+
+/** How the CEO sounds: OpenUltron's voice with its metallic layer (default, heavy) or without it. */
+const VOICE_STYLES = [
+  { value: "ultron", label: "Ultron", amount: 1 },
+  { value: "heavy", label: "Ultron heavy", amount: 2 },
+  { value: "clean", label: "Clean", amount: 0 },
 ] as const;
 
 const EXAMPLES = ["Who's performing best this week?", "Review the team now", "What should the team focus on?", "Apply the upgrades you proposed"];
@@ -78,10 +86,16 @@ function voiceLangFor(text: string, fallback: string) {
   if (/[؀-ۿ]/.test(text)) return "ar";
   return fallback.slice(0, 2);
 }
+/** The browser's own voice when the Ultron voice isn't set up: a deep male neural voice when there is one. */
 function pickVoice(lang: string) {
   const voices = window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith(lang));
-  // Neural/online voices sound far better than the old system ones.
-  return voices.find((v) => /natural|neural|online|google/i.test(v.name)) ?? voices[0] ?? null;
+  return (
+    voices.find((v) => /christopher|henri|ismael|hamed/i.test(v.name)) ??
+    voices.find((v) => /(natural|neural|online)/i.test(v.name) && /(guy|andrew|brian|davis|eric|roger|steffan|remy|denise)/i.test(v.name)) ??
+    voices.find((v) => /natural|neural|online|google/i.test(v.name)) ??
+    voices[0] ??
+    null
+  );
 }
 
 // ------------------------------------------------------------------ the face
@@ -141,6 +155,10 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
   const [langPick, setLangPick] = React.useState<string>(() => readPref("vos.ceo.lang", "auto"));
   const [readAloud, setReadAloud] = React.useState(() => readPref("vos.ceo.speak", "on") === "on");
   const [handsFree, setHandsFree] = React.useState(false);
+  const [voiceStyle, setVoiceStyle] = React.useState<string>(() => readPref("vos.ceo.voice", "ultron"));
+  const playbackRef = React.useRef<UltronPlayback | null>(null);
+  const speakSeq = React.useRef(0);
+  const ultronFailed = React.useRef(false);
   const [listening, setListening] = React.useState<"off" | "browser" | "recording" | "transcribing">("off");
   const [interim, setInterim] = React.useState("");
   const [speakingId, setSpeakingId] = React.useState<string | null>(null);
@@ -177,6 +195,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
       if (mediaRef.current?.rec.state === "recording") mediaRef.current.rec.stop();
       mediaRef.current?.stream.getTracks().forEach((t) => t.stop());
       if (canSpeak()) window.speechSynthesis.cancel();
+      playbackRef.current?.stop();
     },
     [],
   );
@@ -187,16 +206,21 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const speak = React.useCallback(
+  /** The browser's built-in voice, deepened. Used when the Ultron voice isn't set up or fails. */
+  const speakWithBrowser = React.useCallback(
     (m: Pick<Message, "id" | "content">, then?: () => void) => {
-      if (!canSpeak()) return then?.();
+      if (!canSpeak()) {
+        setSpeakingId(null);
+        return then?.();
+      }
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(speakable(m.content));
       const vl = voiceLangFor(m.content, lang);
       u.lang = vl === lang.slice(0, 2) ? lang : vl;
       const v = pickVoice(vl);
       if (v) u.voice = v;
-      u.rate = 1.03;
+      u.rate = 0.94;
+      u.pitch = voiceStyle === "clean" ? 1 : 0.6;
       u.onend = () => {
         setSpeakingId(null);
         then?.();
@@ -205,9 +229,44 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
       setSpeakingId(m.id);
       window.speechSynthesis.speak(u);
     },
-    [lang],
+    [lang, voiceStyle],
+  );
+
+  const speak = React.useCallback(
+    async (m: Pick<Message, "id" | "content">, then?: () => void) => {
+      const seq = ++speakSeq.current;
+      playbackRef.current?.stop();
+      if (canSpeak()) window.speechSynthesis.cancel();
+      const text = speakable(m.content);
+      if (!text) return then?.();
+      if (!data.data?.ultronVoice || ultronFailed.current) return speakWithBrowser(m, then);
+      setSpeakingId(m.id);
+      try {
+        const mp3 = await fetchUltronAudio(text, lang);
+        if (seq !== speakSeq.current) return; // something newer started meanwhile
+        const amount = VOICE_STYLES.find((v) => v.value === voiceStyle)?.amount ?? 1;
+        const p = await playUltron(mp3, amount);
+        playbackRef.current = p;
+        await p.done;
+        if (playbackRef.current === p) playbackRef.current = null;
+        if (seq !== speakSeq.current) return;
+        setSpeakingId(null);
+        then?.();
+      } catch (err) {
+        if (seq !== speakSeq.current) return;
+        const status = (err as { status?: number }).status;
+        // A setup problem (bad key, no key) won't fix itself this session: stop asking the server.
+        if (status === 502 || status === 503) ultronFailed.current = true;
+        toast.error(`${(err as Error).message} Using the browser's voice instead.`);
+        speakWithBrowser(m, then);
+      }
+    },
+    [data.data?.ultronVoice, lang, voiceStyle, speakWithBrowser],
   );
   const stopSpeaking = () => {
+    speakSeq.current++;
+    playbackRef.current?.stop();
+    playbackRef.current = null;
     if (canSpeak()) window.speechSynthesis.cancel();
     setSpeakingId(null);
   };
@@ -215,6 +274,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
   const send = async (message: string, voice: boolean) => {
     const m = message.trim();
     if (!m || pending) return;
+    unlockUltronAudio();
     setPending({ text: m, voice });
     setText("");
     setInterim("");
@@ -224,7 +284,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
       if (voice || readAloud) {
         // Hands-free: listen again once the CEO has finished speaking, unless it's waiting on a plan.
         const again = handsFreeRef.current && !reply.plan?.length ? () => startListening() : undefined;
-        speak(reply, again);
+        void speak(reply, again);
       }
     } catch (err) {
       setText(m);
@@ -238,6 +298,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
 
   const startListening = () => {
     if (pending || listening !== "off") return;
+    unlockUltronAudio();
     stopSpeaking();
     const Ctor = recognitionCtor();
     if (Ctor) {
@@ -326,7 +387,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
     invalidate: [["ceo-chat"], ["ceo"], ["team"]],
     success: (m) => (m.planStatus === "done" ? "Done: the CEO carried out the plan" : "Some steps need your attention"),
     onSuccess: (m) => {
-      if (readAloud && m.result?.length) speak({ id: `${m.id}-r`, content: m.result.map((r) => r.message).join(" ") });
+      if (readAloud && m.result?.length) void speak({ id: `${m.id}-r`, content: m.result.map((r) => r.message).join(" ") });
     },
   });
   const dismiss = useAction((id: string) => api.post(`/api/v1/ceo/chat/messages/${id}/dismiss`), { invalidate: [["ceo-chat"]] });
@@ -359,7 +420,15 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
             {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
           </Select>
         </label>
-        {canSpeak() && (
+        {(data.data?.ultronVoice || canSpeak()) && (
+          <label className="flex items-center gap-1.5">
+            Voice
+            <Select aria-label="The CEO's voice" value={voiceStyle} onChange={(e) => (setVoiceStyle(e.target.value), writePref("vos.ceo.voice", e.target.value))} className="h-7 w-32 py-0 text-xs">
+              {VOICE_STYLES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
+            </Select>
+          </label>
+        )}
+        {(data.data?.ultronVoice || canSpeak()) && (
           <label className="flex items-center gap-1.5">
             {readAloud ? <Volume2 className="size-3.5" aria-hidden /> : <VolumeX className="size-3.5" aria-hidden />} Read replies
             <Switch checked={readAloud} onCheckedChange={(v) => (setReadAloud(v), writePref("vos.ceo.speak", v ? "on" : "off"), v || stopSpeaking())} label="Read the CEO's replies aloud" />
@@ -373,6 +442,12 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
+      {data.data && !data.data.ultronVoice && voiceStyle !== "clean" && (
+        <p className="border-b border-line-soft bg-amber-400/5 px-4 py-2 text-xs text-muted">
+          For the real Ultron voice (OpenUltron&apos;s deep metallic voice), add a free Azure Speech key in{" "}
+          <Link href="/admin?tab=keys&group=CEO%20voice" onClick={onClose} className="text-amber-400 underline">Owner console → Keys → CEO voice</Link>. Until then the CEO uses your browser&apos;s voice, deepened.
+        </p>
+      )}
       <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3" aria-live="polite">
         {data.isLoading ? (
           <SkeletonRows rows={3} />
@@ -406,11 +481,11 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
                   )}
                   <div className="flex items-center gap-2 text-[11px] text-faint">
                     <span>{fmtRelative(m.createdAt)}{m.provider ? ` · ${m.provider}` : ""}</span>
-                    {canSpeak() && (
+                    {(data.data?.ultronVoice || canSpeak()) && (
                       speakingId === m.id ? (
                         <button type="button" onClick={stopSpeaking} className="inline-flex items-center gap-0.5 text-amber-400"><Pause className="size-3" aria-hidden /> Stop</button>
                       ) : (
-                        <button type="button" onClick={() => speak(m)} className="inline-flex items-center gap-0.5 hover:text-fg"><Play className="size-3" aria-hidden /> Listen</button>
+                        <button type="button" onClick={() => (unlockUltronAudio(), void speak(m))} className="inline-flex items-center gap-0.5 hover:text-fg"><Play className="size-3" aria-hidden /> Listen</button>
                       )
                     )}
                   </div>

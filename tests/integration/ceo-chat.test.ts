@@ -145,12 +145,54 @@ describe("owner only", () => {
     const files: string[] = [];
     const walk = (d: string) => readdirSync(d).forEach((f) => (statSync(path.join(d, f)).isDirectory() ? walk(path.join(d, f)) : f === "route.ts" && files.push(path.join(d, f))));
     walk(dir);
-    expect(files.length).toBe(5);
+    expect(files.length).toBe(6);
     for (const f of files) {
       const src = readFileSync(f, "utf8");
       expect(src, f).toContain('from "@/lib/api/owner"');
       expect(src, f).not.toMatch(/\broute\(/);
       for (const verb of src.match(/export const (GET|POST|PATCH|PUT|DELETE)\s*=\s*\w+/g) ?? []) expect(verb, f).toMatch(/ownerRoute$/);
+    }
+  });
+});
+
+describe("Ultron voice", () => {
+  it("asks Azure Speech for OpenUltron's voice (Christopher, -12Hz, -6%) and picks French and Arabic voices", async () => {
+    const { setFetchForTests } = await import("@/lib/providers/http");
+    const { resetEnvCache } = await import("@/lib/env");
+    const { ultronSpeech, ultronVoiceFor, isUltronVoiceConfigured } = await import("@/lib/services/ceo-voice");
+    const saved = { k: process.env.AZURE_SPEECH_KEY, r: process.env.AZURE_SPEECH_REGION };
+    try {
+      delete process.env.AZURE_SPEECH_KEY;
+      delete process.env.AZURE_SPEECH_REGION;
+      resetEnvCache();
+      expect(isUltronVoiceConfigured()).toBe(false);
+      await expect(ultronSpeech("hello")).rejects.toMatchObject({ status: 503, code: "not_configured" });
+
+      process.env.AZURE_SPEECH_KEY = "azure-test-key";
+      process.env.AZURE_SPEECH_REGION = "West Europe";
+      resetEnvCache();
+      const seen: { url: string; headers: Record<string, string>; body: string }[] = [];
+      setFetchForTests(async (url, init) => {
+        seen.push({ url: String(url), headers: init?.headers as Record<string, string>, body: String(init?.body) });
+        return new Response(new Uint8Array([0xff, 0xf3, 1, 2]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+      });
+      const out = await ultronSpeech("**I am** the CEO <of> your team. https://x.test");
+      expect(out.voice).toBe("en-US-ChristopherNeural");
+      expect(out.audio.length).toBe(4);
+      expect(seen[0].url).toBe("https://westeurope.tts.speech.microsoft.com/cognitiveservices/v1");
+      expect(seen[0].headers["Ocp-Apim-Subscription-Key"]).toBe("azure-test-key");
+      expect(seen[0].body).toContain('<voice name="en-US-ChristopherNeural"><prosody pitch="-12Hz" rate="-6%">I am the CEO &lt;of&gt; your team.</prosody>');
+      expect(ultronVoiceFor("مرحبا بالفريق")).toBe("ar-DZ-IsmaelNeural");
+      expect(ultronVoiceFor("Hello team", "fr-FR")).toBe("fr-FR-HenriNeural");
+      expect(ultronVoiceFor("L'équipe est très forte pour vous")).toBe("fr-FR-HenriNeural");
+
+      setFetchForTests(async () => new Response("denied", { status: 401 }));
+      await expect(ultronSpeech("hi")).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/key or region is wrong/) });
+    } finally {
+      setFetchForTests(null);
+      if (saved.k === undefined) delete process.env.AZURE_SPEECH_KEY; else process.env.AZURE_SPEECH_KEY = saved.k;
+      if (saved.r === undefined) delete process.env.AZURE_SPEECH_REGION; else process.env.AZURE_SPEECH_REGION = saved.r;
+      resetEnvCache();
     }
   });
 });
