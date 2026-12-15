@@ -165,8 +165,18 @@ describe("Ultron voice", () => {
       delete process.env.AZURE_SPEECH_KEY;
       delete process.env.AZURE_SPEECH_REGION;
       resetEnvCache();
-      expect(isUltronVoiceConfigured()).toBe(false);
-      await expect(ultronSpeech("hello")).rejects.toMatchObject({ status: 503, code: "not_configured" });
+      // No Azure key: Edge read-aloud, OpenUltron's own route, with the same voice.
+      expect(isUltronVoiceConfigured()).toBe(true);
+      const { setEdgeVoiceForTests } = await import("@/lib/services/ceo-voice");
+      const edgeCalls: string[][] = [];
+      setEdgeVoiceForTests(async (text, voice) => (edgeCalls.push([text, voice]), Buffer.alloc(900, 1)));
+      await expect(ultronSpeech("Hello **team**")).resolves.toMatchObject({ voice: "en-US-ChristopherNeural", via: "edge" });
+      expect(edgeCalls).toEqual([["Hello team", "en-US-ChristopherNeural"]]);
+      setEdgeVoiceForTests(async () => {
+        throw new Error("socket closed");
+      });
+      await expect(ultronSpeech("hello")).rejects.toMatchObject({ status: 502, code: "voice_failed" });
+      setEdgeVoiceForTests(null);
 
       process.env.AZURE_SPEECH_KEY = "azure-test-key";
       process.env.AZURE_SPEECH_REGION = "West Europe";
@@ -177,7 +187,7 @@ describe("Ultron voice", () => {
         return new Response(new Uint8Array([0xff, 0xf3, 1, 2]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
       });
       const out = await ultronSpeech("**I am** the CEO <of> your team. https://x.test");
-      expect(out.voice).toBe("en-US-ChristopherNeural");
+      expect(out).toMatchObject({ voice: "en-US-ChristopherNeural", via: "azure" });
       expect(out.audio.length).toBe(4);
       expect(seen[0].url).toBe("https://westeurope.tts.speech.microsoft.com/cognitiveservices/v1");
       expect(seen[0].headers["Ocp-Apim-Subscription-Key"]).toBe("azure-test-key");

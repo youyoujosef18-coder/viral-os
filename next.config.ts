@@ -14,7 +14,7 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   poweredByHeader: false,
   // Native/binary modules stay external to the server bundle.
-  serverExternalPackages: ["sharp", "bullmq", "ioredis", "postgres"],
+  serverExternalPackages: ["sharp", "bullmq", "ioredis", "postgres", "msedge-tts", "ws"],
   // Static ffmpeg/ffprobe for Vercel (see src/lib/media-tools.ts), only in the routes that use them.
   outputFileTracingIncludes: {
     "/api/v1/analyses": ["./node_modules/@ffmpeg-installer/linux-x64/ffmpeg", "./node_modules/@ffprobe-installer/linux-x64/ffprobe"],
