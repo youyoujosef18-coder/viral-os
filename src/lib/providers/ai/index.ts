@@ -12,7 +12,14 @@ import { browserAIContext } from "../../ai-context";
 import { BrowserAIRequiredError, findBrowserAnswer, promptKey } from "../../services/browser-ai";
 import { enqueueRemoteJob, onlineRunner } from "../../services/runner";
 
-export type GenerateParams = { system: string; prompt: string; temperature?: number; maxTokens?: number };
+export type GenerateParams = {
+  system: string;
+  prompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  /** Use Claude when it's available: the user's connected computer (Claude Code) first, then an Anthropic key. */
+  preferClaude?: boolean;
+};
 
 export interface AIProvider {
   name: string;
@@ -244,6 +251,24 @@ export function tidyProviderError(text: string) {
  * answer it stores is used when the browser repeats the request.
  */
 async function callWithFallback(providers: AIProvider[], p: GenerateParams, opts: { json: boolean }): Promise<{ text: string; ai: AIProvider }> {
+  if (p.preferClaude) {
+    const browser = browserAIContext();
+    // From the browser with the user's computer online: its Claude Code answers before any cloud model.
+    if (browser?.remote && !browser.runner && (await onlineRunner(browser.userId))) {
+      const key = promptKey(p.system, p.prompt);
+      const answer = await findBrowserAnswer(browser.userId, key);
+      if (answer) {
+        const ai = browserProvider(answer.model, answer.text);
+        await meterCall(ai);
+        return { text: answer.text, ai };
+      }
+      // Claude on the user's computer can write long answers (a full team review), so it gets more room.
+      const request = { key, system: p.system, prompt: p.prompt, maxTokens: Math.min(p.maxTokens ?? 2048, 8000), json: opts.json };
+      await enqueueRemoteJob(browser.userId, request);
+      throw new BrowserAIRequiredError(request, "runner");
+    }
+    providers = [...providers.filter((x) => x.name === "anthropic"), ...providers.filter((x) => x.name !== "anthropic")];
+  }
   const failures: string[] = [];
   let lastStatus: number | undefined;
   for (const ai of await orderByHealth(providers)) {

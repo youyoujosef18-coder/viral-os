@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Microscope, Radar, KeyRound, Swords, Clapperboard, PenLine, ImageIcon, ScanSearch, Scissors,
-  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck, UsersRound,
+  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck, UsersRound, Crown,
 } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; description: string };
@@ -11,6 +11,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "AI Team",
     items: [
+      { href: "/ceo", label: "CEO office", icon: Crown, description: "Claude reviews, grades and levels up your AI Team every day" },
       { href: "/team", label: "AI Team", icon: UsersRound, description: "AI specialists that work on standing tasks for you" },
       { href: "/agents", label: "AI Agents", icon: Bot, description: "Reusable AI assistants" },
     ],

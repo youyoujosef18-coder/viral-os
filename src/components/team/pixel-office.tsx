@@ -9,7 +9,7 @@ import { cn } from "@/lib/client/utils";
  * their score when they finish, and wander to the coffee machine now and then when idle.
  * Labels and speech bubbles are HTML over the canvas so they stay sharp and readable.
  */
-export type OfficeMember = { id: string; name: string; enabled: boolean; lastScore: number | null; lastApproved: boolean | null };
+export type OfficeMember = { id: string; name: string; enabled: boolean; lastScore: number | null; lastApproved: boolean | null; level?: number };
 export type OfficeActivity = { state: "writing" | "done" | "failed"; score?: number | null; approved?: boolean; at: number };
 
 const TILE = 16;
@@ -82,7 +82,10 @@ export function PixelOffice({
   computer,
   computerBusy,
   onSelect,
+  ceo = false,
 }: {
+  /** Show the CEO (Claude) standing at the front of the office. */
+  ceo?: boolean;
   members: OfficeMember[];
   activity: Record<string, OfficeActivity>;
   computer: { name: string; engine: string | null } | null;
@@ -95,7 +98,7 @@ export function PixelOffice({
   const H = TOP + rows * ROW_H + 40;
   const sheets = React.useMemo(() => members.map((m, i) => sheetFor(m.name, i)), [members]);
   const srcs = React.useMemo(
-    () => [...new Set([...sheets.map((s) => `/office/characters/${s}.png`), "/office/characters/runner.png", "/office/floor.png", ...FURNITURE.map((f) => `/office/furniture/${f}.png`)])],
+    () => [...new Set([...sheets.map((s) => `/office/characters/${s}.png`), "/office/characters/runner.png", "/office/characters/ceo.png", "/office/floor.png", ...FURNITURE.map((f) => `/office/furniture/${f}.png`)])],
     [sheets],
   );
   const imgs = useImages(srcs);
@@ -123,12 +126,12 @@ export function PixelOffice({
   const seatOf = (i: number): Point => ({ x: desks[i].x + 16, y: desks[i].y - 18 });
 
   const walkers = React.useRef<Record<string, Walker>>({});
-  const live = React.useRef({ activity, members, computerBusy, computer: !!computer });
+  const live = React.useRef({ activity, members, computerBusy, computer: !!computer, ceo });
   React.useEffect(() => {
-    live.current = { activity, members, computerBusy, computer: !!computer };
+    live.current = { activity, members, computerBusy, computer: !!computer, ceo };
     // Anyone who starts working goes straight back to their desk.
     for (const m of members) if (activity[m.id]?.state === "writing") delete walkers.current[m.id];
-  }, [activity, members, computerBusy, computer]);
+  }, [activity, members, computerBusy, computer, ceo]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
@@ -293,6 +296,8 @@ export function PixelOffice({
       if (live.current.computer) {
         drawChar("runner", "down", busy ? (reduced ? 3 : 3 + (frame % 2)) : 7, 214, TOP - 18);
       }
+      // The CEO watches over the floor from the front-left, facing the team.
+      if (live.current.ceo) drawChar("ceo", "down", reduced ? 7 : [7, 7, 7, 1][Math.floor(frame / 8) % 4], 12, TOP - 18);
     };
     raf = requestAnimationFrame(tick);
     return () => {
@@ -333,10 +338,16 @@ export function PixelOffice({
               title={`${m.name}: open their runs`}
             >
               {m.name}
+              {m.level && m.level > 1 ? <span className="ml-1 font-semibold text-amber-400">Lv{m.level}</span> : null}
             </button>
           </React.Fragment>
         );
       })}
+      {ceo && (
+        <a href="/ceo" className="absolute -translate-x-1/2 whitespace-nowrap rounded-sm bg-ink/80 px-1 text-[10.5px] font-semibold leading-[1.35] text-amber-400 hover:bg-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet" style={{ left: pct(20, W), top: pct(TOP + 15, H) }} title="Claude, the CEO: open the CEO office">
+          CEO
+        </a>
+      )}
       {computer && (
         <span className="pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-sm bg-ink/80 px-1 text-[10.5px] leading-[1.35] text-cyan" style={{ left: pct(222, W), top: pct(TOP + 15, H) }}>
           {computerBusy ? "Your computer: writing…" : "Your computer"}

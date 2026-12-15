@@ -8,6 +8,7 @@ import { syncConnection } from "./analytics";
 import { runDueTeamTasks } from "./team";
 import { stepAnyJob } from "./publisher-bulk";
 import { processClipWork } from "./clipping";
+import { runDueCeoReviews } from "./ceo";
 
 /**
  * Background upkeep without a separate worker: publishes due posts, starts scheduled automations, keeps
@@ -33,7 +34,7 @@ export async function claimUpkeep(minIntervalSeconds = MIN_INTERVAL_SECONDS): Pr
   return (rows as unknown as unknown[]).length > 0;
 }
 
-export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; bulkSteps?: number; clips?: { jobs: number; renders: number; pending: number }; errors: string[] };
+export type UpkeepResult = { posts: number; workflows: number; synced: number; teamTasks: number; bulkSteps?: number; clips?: { jobs: number; renders: number; pending: number }; ceoReviews?: number; errors: string[] };
 
 /** `onlyUserId` limits publishing to one user's posts (tests share one database). */
 export async function runUpkeep(opts: { onlyUserId?: string; clipBudgetMs?: number } = {}): Promise<UpkeepResult> {
@@ -86,6 +87,13 @@ export async function runUpkeep(opts: { onlyUserId?: string; clipBudgetMs?: numb
     // most one, and only early in the run, so it can finish instead of being cut off halfway.
     result.teamTasks = Date.now() - started < 60_000 ? await runDueTeamTasks({ budgetMs: 1, max: 1 }) : 0;
   });
+
+  // The CEO's daily review of the AI Team (cron only: one user per run, early, so it can finish).
+  if (opts.clipBudgetMs) {
+    await step("ceo", async () => {
+      if (Date.now() - started < 60_000) result.ceoReviews = await runDueCeoReviews({ budgetMs: 1, max: 1 });
+    });
+  }
 
   // Bulk schedules from the Publishing Manager keep going with the page closed: one batch per run.
   if (!opts.onlyUserId) {

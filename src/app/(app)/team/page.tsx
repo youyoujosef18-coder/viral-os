@@ -28,6 +28,8 @@ type Member = {
   approvedRuns: number;
   lastScore: number | null;
   lastApproved: boolean | null;
+  xp?: number;
+  level?: number;
 };
 type Template = { name: string; role: string; instructions: string; task: string; criteria: string; schedule: Member["schedule"]; minScore: number };
 type Result = { id: string; agentId: string; agentName: string; role: string; output: string | null; score: number | null; review: string | null; provider: string | null; createdAt: string };
@@ -128,6 +130,7 @@ export default function TeamPage() {
           {members.length > 0 && (
             <div className="mb-4">
               <PixelOffice
+                ceo
                 members={members}
                 activity={activity}
                 computer={onlineComputer ? { name: onlineComputer.name, engine: onlineComputer.engine } : null}

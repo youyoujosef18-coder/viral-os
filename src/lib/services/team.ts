@@ -8,6 +8,7 @@ import { getOverview } from "./analytics";
 import { displayName } from "../account-settings";
 import { notify } from "./notifications";
 import { logger } from "../logger";
+import { teamDirection } from "./ceo";
 
 /**
  * AI Team: AI specialists that work on standing tasks with the workspace's real data, on demand or on a
@@ -140,6 +141,9 @@ const today = () => new Date().toISOString().slice(0, 10);
 /** The workspace's real data the team works from: accounts, recent performance, ideas and scripts. */
 export async function buildTeamContext(userId: string): Promise<string> {
   const lines: string[] = [`Date: ${today()}`];
+  // The creator's directives and the CEO's priorities come first: every member works toward them.
+  const direction = await teamDirection(userId).catch(() => "");
+  if (direction) lines.push(direction);
   const conns = await withUser(userId, (tx) => tx.select().from(schema.platformConnections).orderBy(schema.platformConnections.createdAt));
   lines.push(
     conns.length

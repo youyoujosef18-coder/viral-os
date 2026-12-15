@@ -758,9 +758,46 @@ export const agents = pgTable("agents", {
   schedule: text("schedule").notNull().default("manual"), // manual | daily | weekly
   nextRunAt: timestamp("next_run_at", { withTimezone: true }),
   lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  /** Experience from reviewed work and the CEO's daily reviews; level follows from it (see services/ceo.ts). */
+  xp: integer("xp").notNull().default(0),
+  level: integer("level").notNull().default(1),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/** The CEO (Claude) that manages the AI Team: settings, the user's standing directives, its current priorities. */
+export const ceoState = pgTable("ceo_state", {
+  userId: uuid("user_id").primaryKey().references(() => profiles.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(true),
+  /** Apply the CEO's instruction upgrades without asking. */
+  autoApply: boolean("auto_apply").notNull().default(false),
+  /** Company-wide guidance from the user, given to every team member. */
+  directives: text("directives").notNull().default(""),
+  /** The CEO's current priorities for the team, from its latest review. */
+  priorities: text("priorities").notNull().default(""),
+  lastReviewAt: timestamp("last_review_at", { withTimezone: true }),
+  lockedAt: timestamp("locked_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** One daily review: the CEO's grade, XP and coaching for each team member, and proposed upgrades. */
+export const ceoReviews = pgTable(
+  "ceo_reviews",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    summary: text("summary").notNull(),
+    priorities: text("priorities").notNull().default(""),
+    items: jsonb("items").$type<unknown[]>().notNull().default([]),
+    status: text("status").$type<"proposed" | "applied" | "partial" | "dismissed" | "no_changes">().notNull().default("proposed"),
+    trigger: text("trigger").notNull().default("manual"),
+    provider: text("provider"),
+    periodStart: timestamp("period_start", { withTimezone: true }),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("ceo_reviews_user_idx").on(t.userId, t.createdAt)],
+);
 
 export const agentRuns = pgTable("agent_runs", {
   id: id(),
