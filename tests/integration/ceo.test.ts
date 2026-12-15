@@ -27,10 +27,11 @@ async function teamWithWork() {
   const members = await serviceDb().select().from(schema.agents).where(and(eq(schema.agents.userId, user.id), eq(schema.agents.team, true)));
   const pub = members.find((m) => m.name === "Publishing Manager")!;
   const clip = members.find((m) => m.name === "Clip Producer")!;
+  const earlier = new Date(Date.now() - 30 * 60_000);
   await serviceDb().insert(schema.agentRuns).values([
-    { userId: user.id, agentId: pub.id, input: "t", output: "Queue looks healthy: 3 posts scheduled…", status: "succeeded", score: 9, approved: true, review: "Clear and specific." },
-    { userId: user.id, agentId: pub.id, input: "t", output: "…", status: "succeeded", score: 8, approved: true, review: "Good." },
-    { userId: user.id, agentId: clip.id, input: "t", output: "Some clips", status: "succeeded", score: 4, approved: false, review: "Didn't name the strongest clips or give next steps." },
+    { userId: user.id, agentId: pub.id, input: "t", output: "Queue looks healthy: 3 posts scheduled…", status: "succeeded", score: 9, approved: true, review: "Clear and specific.", createdAt: earlier },
+    { userId: user.id, agentId: pub.id, input: "t", output: "…", status: "succeeded", score: 8, approved: true, review: "Good.", createdAt: earlier },
+    { userId: user.id, agentId: clip.id, input: "t", output: "Some clips", status: "succeeded", score: 4, approved: false, review: "Didn't name the strongest clips or give next steps.", createdAt: earlier },
   ]);
   return { user, pub, clip };
 }
@@ -92,6 +93,8 @@ describe("CEO review", () => {
     const { user, pub, clip } = await teamWithWork();
     mockAI(perCall(pub.id, clip.id));
     const review = await runCeoReview(user.id);
+    // Pressing the button again right away returns the same review.
+    expect((await runCeoReview(user.id)).id).toBe(review.id);
     const applied = await applyUpgrades(user.id, review.id, clip.id);
     expect(applied.status).toBe("applied");
     let [row] = await serviceDb().select().from(schema.agents).where(eq(schema.agents.id, clip.id));
@@ -112,6 +115,7 @@ describe("CEO review", () => {
     expect((await dismissUpgrades(user.id, first.id)).status).toBe("dismissed");
 
     await updateCeoSettings(user.id, { autoApply: true, directives: "Grow TikTok first. Post in French and Arabic." });
+    await serviceDb().update(schema.ceoState).set({ lastReviewAt: new Date(Date.now() - 3 * 60_000) }).where(eq(schema.ceoState.userId, user.id));
     // New work since the first review.
     await serviceDb().insert(schema.agentRuns).values({ userId: user.id, agentId: clip.id, input: "t", output: "Clips again", status: "succeeded", score: 5, approved: false, review: "Still no ranking." });
     expect(await buildTeamContext(user.id)).toContain("Directives from the creator (always follow): Grow TikTok first.");
@@ -137,6 +141,7 @@ describe("CEO review", () => {
     await runDueCeoReviews({ budgetMs: 60_000, max: 50 });
     expect(await serviceDb().select().from(schema.ceoReviews).where(eq(schema.ceoReviews.userId, user.id))).toHaveLength(1);
     // A review in progress blocks a second one.
+    await serviceDb().update(schema.ceoState).set({ lastReviewAt: new Date(Date.now() - 3 * 60_000) }).where(eq(schema.ceoState.userId, user.id));
     await serviceDb().update(schema.ceoState).set({ lockedAt: new Date() }).where(eq(schema.ceoState.userId, user.id));
     await expect(runCeoReview(user.id)).rejects.toMatchObject({ status: 409 });
     await serviceDb().update(schema.ceoState).set({ lockedAt: null }).where(eq(schema.ceoState.userId, user.id));

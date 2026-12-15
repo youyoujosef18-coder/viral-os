@@ -226,6 +226,11 @@ export async function runCeoReview(userId: string, trigger: "manual" | "daily" =
   if (!state.enabled) throw new ApiError(409, "The CEO is turned off. Turn it on to run a review.", "disabled");
   if (!isAIConfigured()) throw new ApiError(503, "The CEO needs Claude on your computer (AI Team → Connect your computer) or an AI key.", "not_configured");
   const db = serviceDb();
+  // A second press right after a review finished gets that review instead of an empty one.
+  if (trigger === "manual" && state.lastReviewAt && Date.now() - state.lastReviewAt.getTime() < 120_000) {
+    const [latest] = await db.select().from(schema.ceoReviews).where(eq(schema.ceoReviews.userId, userId)).orderBy(desc(schema.ceoReviews.createdAt)).limit(1);
+    if (latest) return latest;
+  }
   // One review at a time per user (a double click, or the daily run racing a manual one).
   const claimed = await db
     .update(schema.ceoState)
