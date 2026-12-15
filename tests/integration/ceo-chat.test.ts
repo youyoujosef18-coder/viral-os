@@ -52,6 +52,7 @@ describe("CEO chat", () => {
     expect(m).toMatchObject({ role: "assistant", content: "Publishing Manager leads at level 3.", plan: null, planStatus: null, provider: "mock/m1" });
     expect(calls[0].system).toMatch(/You are Claude, the CEO/);
     expect(calls[0].preferClaude).toBe(true);
+    expect(calls[0].system).toMatch(/never show an id to the creator/);
     expect(calls[0].prompt).toContain(`id=${pub.id} | Publishing Manager`);
     expect(calls[0].prompt).toContain("level 3 Junior, 450 XP");
     expect(calls[0].prompt).toContain("Didn't rank the clips.");
