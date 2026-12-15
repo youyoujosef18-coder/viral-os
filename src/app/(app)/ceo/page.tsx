@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { ArrowUpRight, Check, Crown, Sparkles, Undo2, X } from "lucide-react";
+import { ArrowUpRight, Check, Crown, Mic, Sparkles, Undo2, X } from "lucide-react";
 import { api } from "@/lib/client/api";
-import { useAction, useApiQuery } from "@/lib/client/hooks";
+import { useAction, useApiQuery, useMe } from "@/lib/client/hooks";
+import { OPEN_CEO_CHAT } from "@/components/ceo/ceo-chat";
 import { Badge, Button, EmptyState, ErrorState, PageHeader, Panel, PanelHeader, SkeletonRows, Switch, Textarea } from "@/components/ui/primitives";
 import { cn, fmtDate, fmtRelative } from "@/lib/client/utils";
 
@@ -39,13 +40,20 @@ export default function CeoPage() {
   const runReview = useAction(() => api.post<Review>("/api/v1/ceo/review"), { invalidate: [["ceo"], ["team"]], success: "The CEO finished today's review" });
   const save = useAction((body: Partial<Office["state"]>) => api.patch("/api/v1/ceo", body), { invalidate: [["ceo"]], success: "Saved" });
   const d = office.data;
+  const { data: me } = useMe();
+  const isOwner = (me as { role?: string } | undefined)?.role === "owner";
 
   return (
     <div>
       <PageHeader
         title="CEO office"
         description="Claude runs your AI Team as its CEO. Every day it reviews each member's work, grades them, awards XP so they level up, sets the team's priorities, and proposes better instructions. Upgrades apply when you approve them."
-        actions={<Button variant="primary" onClick={() => runReview.mutate(undefined)} loading={runReview.isPending || d?.state.reviewing} disabled={!d?.state.enabled}><Sparkles /> Review the team now</Button>}
+        actions={
+          <>
+            {isOwner && <Button onClick={() => window.dispatchEvent(new Event(OPEN_CEO_CHAT))}><Mic /> Talk to the CEO</Button>}
+            <Button variant="primary" onClick={() => runReview.mutate(undefined)} loading={runReview.isPending || d?.state.reviewing} disabled={!d?.state.enabled}><Sparkles /> Review the team now</Button>
+          </>
+        }
       />
       {office.isLoading ? <Panel><SkeletonRows rows={6} /></Panel> : office.error || !d ? <Panel><ErrorState error={office.error} onRetry={() => office.refetch()} /></Panel> : (
         <div className="space-y-5">

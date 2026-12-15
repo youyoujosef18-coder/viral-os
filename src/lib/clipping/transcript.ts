@@ -137,3 +137,30 @@ export async function transcribeFile(inputPath: string, durationSeconds: number)
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * Transcribe a short voice message (the CEO chat's microphone, in browsers without built-in speech
+ * recognition). Returns the plain text. `language` is an ISO-639-1 hint such as "fr"; leave it out to detect.
+ */
+export async function transcribeSpeech(audio: Buffer, filename: string, mime: string, language?: string): Promise<string> {
+  if (testSpeech && env().NODE_ENV === "test") return testSpeech(audio, language);
+  const e = env();
+  const provider = transcriptionProvider();
+  if (!provider) throw new NotConfiguredError("Voice transcription", "Set OPENAI_API_KEY or a free GROQ_API_KEY in the owner console to transcribe voice messages. Chrome and Edge recognise speech on their own without one.");
+  const client =
+    provider === "openai"
+      ? new OpenAI({ apiKey: e.OPENAI_API_KEY, baseURL: e.OPENAI_BASE_URL, maxRetries: 1 })
+      : new OpenAI({ apiKey: e.GROQ_API_KEY, baseURL: "https://api.groq.com/openai/v1", maxRetries: 1 });
+  const res = await client.audio.transcriptions.create({
+    file: await toFile(audio, filename, { type: mime }),
+    model: provider === "openai" ? process.env.OPENAI_TRANSCRIBE_MODEL || "whisper-1" : process.env.GROQ_TRANSCRIBE_MODEL || "whisper-large-v3-turbo",
+    ...(language ? { language } : {}),
+  });
+  return (res.text ?? "").trim();
+}
+
+type SpeechFn = (audio: Buffer, language?: string) => Promise<string>;
+let testSpeech: SpeechFn | null = null;
+export function setSpeechTranscriberForTests(fn: SpeechFn | null) {
+  testSpeech = fn;
+}

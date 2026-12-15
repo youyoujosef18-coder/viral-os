@@ -20,6 +20,7 @@ import { Button, Menu, Skeleton, Tooltip } from "@/components/ui/primitives";
 import { PlatformMark } from "@/components/ui/domain";
 import { UploadDialog } from "./upload-dialog";
 import { OnDeviceAIStatus } from "./on-device-ai";
+import { CeoChatLauncher } from "@/components/ceo/ceo-chat";
 
 function Brand() {
   return (
@@ -398,6 +399,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
       <CommandPanel open={cmdOpen} onOpenChange={setCmdOpen} />
       <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} />
+      <CeoChatLauncher />
     </div>
   );
 }

@@ -780,6 +780,25 @@ export const ceoState = pgTable("ceo_state", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** The owner's conversation with the CEO (typed or spoken), with plans the CEO proposes for approval. */
+export const ceoMessages = pgTable(
+  "ceo_messages",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    content: text("content").notNull(),
+    /** How the user's message arrived: typed or spoken. */
+    via: text("via").$type<"text" | "voice">().notNull().default("text"),
+    plan: jsonb("plan").$type<unknown[]>(),
+    planStatus: text("plan_status").$type<"proposed" | "done" | "dismissed" | "partial">(),
+    result: jsonb("result").$type<unknown[]>(),
+    provider: text("provider"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("ceo_messages_user_idx").on(t.userId, t.createdAt)],
+);
+
 /** One daily review: the CEO's grade, XP and coaching for each team member, and proposed upgrades. */
 export const ceoReviews = pgTable(
   "ceo_reviews",
