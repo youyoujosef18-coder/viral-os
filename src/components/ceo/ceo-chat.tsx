@@ -4,12 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, CircleAlert, Crown, Mic, MicOff, Pause, Play, ScrollText, Send, Sparkles, Square, Trash2, Volume2, VolumeX, Wand2, X } from "lucide-react";
+import { Check, CircleAlert, Clapperboard, Crown, Maximize2, Mic, MicOff, Pause, Play, ScrollText, Send, Sparkles, Square, Trash2, Volume2, VolumeX, Wand2, X } from "lucide-react";
 import { api, errorText } from "@/lib/client/api";
 import { useAction, useApiQuery, useMe } from "@/lib/client/hooks";
 import { Button, ConfirmDialog, ErrorState, Select, SkeletonRows, Switch, Textarea } from "@/components/ui/primitives";
 import { cn, fmtRelative } from "@/lib/client/utils";
 import { fetchUltronAudio, playUltron, unlockUltronAudio, type UltronPlayback } from "./ultron-voice";
+import { voiceBus } from "./voice-bus";
+import { CeoCinematicFullscreen, CeoCinematicStage } from "./ceo-cinematic";
 
 type PlanAction =
   | { type: "run_review" }
@@ -55,6 +57,23 @@ function recognitionCtor(): (new () => Recognition) | null {
 }
 const canRecord = () => typeof window !== "undefined" && typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 const canSpeak = () => typeof window !== "undefined" && "speechSynthesis" in window;
+
+/** When the microphone is blocked, say exactly how to unblock it in Chrome or Edge. */
+async function micBlockedHelp() {
+  let denied = true;
+  try {
+    const st = await navigator.permissions?.query({ name: "microphone" as PermissionName });
+    denied = !st || st.state === "denied";
+  } catch {
+    /* Safari/Firefox don't expose it */
+  }
+  toast.error(
+    denied
+      ? "The microphone is blocked for this site. Click the icon left of the address bar (tune or padlock), set Microphone to Allow, then reload the page."
+      : "Allow the microphone when your browser asks, to talk to the CEO.",
+    { duration: 12000 },
+  );
+}
 
 function readPref<T extends string>(key: string, fallback: T): T {
   try {
@@ -155,6 +174,8 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
   const [langPick, setLangPick] = React.useState<string>(() => readPref("vos.ceo.lang", "auto"));
   const [readAloud, setReadAloud] = React.useState(() => readPref("vos.ceo.speak", "on") === "on");
   const [handsFree, setHandsFree] = React.useState(false);
+  const [cinematic, setCinematic] = React.useState(() => readPref("vos.ceo.cinema", "on") === "on");
+  const [stage, setStage] = React.useState(false);
   const [voiceStyle, setVoiceStyle] = React.useState<string>(() => readPref("vos.ceo.voice", "ultron"));
   const playbackRef = React.useRef<UltronPlayback | null>(null);
   const speakSeq = React.useRef(0);
@@ -221,11 +242,14 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
       if (v) u.voice = v;
       u.rate = 0.94;
       u.pitch = voiceStyle === "clean" ? 1 : 0.6;
+      u.onstart = () => voiceBus.startSimulated();
+      u.onboundary = () => voiceBus.boundary();
       u.onend = () => {
+        voiceBus.stop();
         setSpeakingId(null);
         then?.();
       };
-      u.onerror = () => setSpeakingId(null);
+      u.onerror = () => (voiceBus.stop(), setSpeakingId(null));
       setSpeakingId(m.id);
       window.speechSynthesis.speak(u);
     },
@@ -268,6 +292,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
     playbackRef.current?.stop();
     playbackRef.current = null;
     if (canSpeak()) window.speechSynthesis.cancel();
+    voiceBus.stop();
     setSpeakingId(null);
   };
 
@@ -318,7 +343,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
         setInterim((finalText + " " + live).trim());
       };
       rec.onerror = (e) => {
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") toast.error("Allow the microphone for this site in your browser to talk to the CEO.");
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") void micBlockedHelp();
         else if (e.error !== "no-speech" && e.error !== "aborted") toast.error(`Couldn't hear you (${e.error}). Try again or type.`);
       };
       rec.onend = () => {
@@ -373,7 +398,7 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
       rec.start();
       setListening("recording");
     } catch {
-      toast.error("Allow the microphone for this site in your browser to talk to the CEO.");
+      void micBlockedHelp();
       setListening("off");
     }
   };
@@ -406,6 +431,23 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
             {data.data ? `${data.data.ceo.members} team members${data.data.ceo.enabled ? "" : " · CEO turned off"}` : "Your AI team's CEO"} · only you can see this
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            const v = !cinematic;
+            setCinematic(v);
+            writePref("vos.ceo.cinema", v ? "on" : "off");
+          }}
+          aria-pressed={cinematic}
+          title={cinematic ? "Cinematic avatar: on" : "Cinematic avatar: off"}
+          className={cn("rounded-md p-1.5 hover:bg-raised", cinematic ? "text-red-400" : "text-muted hover:text-fg")}
+          aria-label="Cinematic avatar"
+        >
+          <Clapperboard className="size-4" />
+        </button>
+        <button type="button" onClick={() => (unlockUltronAudio(), setStage(true))} className="rounded-md p-1.5 text-muted hover:bg-raised hover:text-fg" aria-label="Talk to the CEO full screen" title="Full screen">
+          <Maximize2 className="size-4" />
+        </button>
         <Link href="/ceo" onClick={onClose} className="rounded-md p-1.5 text-muted hover:bg-raised hover:text-fg" aria-label="Open the CEO office"><ScrollText className="size-4" /></Link>
         {messages.length > 0 && (
           <button type="button" onClick={() => setConfirmClear(true)} className="rounded-md p-1.5 text-muted hover:bg-raised hover:text-fg" aria-label="Clear the chat"><Trash2 className="size-4" /></button>
@@ -442,6 +484,11 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
+      {cinematic && (
+        <div className="border-b border-line-soft bg-black/60 py-2">
+          <CeoCinematicStage variant="panel" thinking={!!pending} className="px-2" />
+        </div>
+      )}
       {data.data && !data.data.ultronVoice && voiceStyle !== "clean" && (
         <p className="border-b border-line-soft bg-amber-400/5 px-4 py-2 text-xs text-muted">
           For the real Ultron voice (OpenUltron&apos;s deep metallic voice), add a free Azure Speech key in{" "}
@@ -559,6 +606,17 @@ function CeoChatPanel({ onClose }: { onClose: () => void }) {
         </Button>
       </form>
 
+      {stage && (
+        <CeoCinematicFullscreen
+          onClose={() => setStage(false)}
+          thinking={!!pending}
+          listening={listening}
+          micAvailable={micAvailable}
+          onMic={startListening}
+          onStopMic={stopListening}
+          liveText={interim}
+        />
+      )}
       <ConfirmDialog
         open={confirmClear}
         onOpenChange={setConfirmClear}

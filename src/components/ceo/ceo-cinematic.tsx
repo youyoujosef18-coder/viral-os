@@ -1,0 +1,336 @@
+"use client";
+
+import * as React from "react";
+import { Mic, Square, X } from "lucide-react";
+import { voiceBus } from "./voice-bus";
+import { cn } from "@/lib/client/utils";
+
+/**
+ * The CEO's cinematic avatar: frames of the (muted) Ultron video, picked every 1/24 s so the mouth opening
+ * matches the loudness of what he is saying right now, with glowing eyes and sound waves on both sides.
+ * Silent, he idles with his mouth closed and his head drifting slightly, so he never looks frozen.
+ */
+
+type Manifest = { fps: number; frameWidth: number; frameHeight: number; cols: number; rows: number; perSheet: number; frames: number; sheets: string[]; openness: number[] };
+type Atlas = { m: Manifest; images: (HTMLImageElement | null)[] };
+
+const BASE = "/ceo-avatar/";
+// Eye centres in a 600×450 frame (from the source video's 1280×720 frames).
+const EYES: [number, number][] = [[237, 199], [343, 199]];
+
+let atlasPromise: Promise<Atlas> | null = null;
+/** Load the manifest, then the sheets one by one; frames on sheets still loading are skipped. */
+function loadAtlas(): Promise<Atlas> {
+  atlasPromise ??= fetch(`${BASE}manifest.json`)
+    .then((r) => {
+      if (!r.ok) throw new Error("avatar manifest missing");
+      return r.json() as Promise<Manifest>;
+    })
+    .then((m) => {
+      const atlas: Atlas = { m, images: m.sheets.map(() => null) };
+      m.sheets.reduce<Promise<void>>(
+        (p, file, i) =>
+          p.then(
+            () =>
+              new Promise<void>((resolve) => {
+                const img = new Image();
+                img.decoding = "async";
+                img.onload = () => {
+                  atlas.images[i] = img;
+                  resolve();
+                };
+                img.onerror = () => resolve();
+                img.src = BASE + file;
+              }),
+          ),
+        Promise.resolve(),
+      );
+      return atlas;
+    })
+    .catch((err) => {
+      atlasPromise = null;
+      throw err;
+    });
+  return atlasPromise;
+}
+
+const REDUCED = "(prefers-reduced-motion: reduce)";
+function useReducedMotion() {
+  return React.useSyncExternalStore(
+    (cb) => {
+      const q = window.matchMedia(REDUCED);
+      q.addEventListener("change", cb);
+      return () => q.removeEventListener("change", cb);
+    },
+    () => window.matchMedia(REDUCED).matches,
+    () => false,
+  );
+}
+
+export function useCeoSpeaking() {
+  return React.useSyncExternalStore(voiceBus.subscribe, voiceBus.isSpeaking, () => false);
+}
+
+function fitCanvas(c: HTMLCanvasElement) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(c.clientWidth * dpr));
+  const h = Math.max(1, Math.round(c.clientHeight * dpr));
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  return { w, h, dpr };
+}
+
+/** Bars on one side: mirrored around the middle line, lowest pitches next to the face. */
+function drawWaves(c: HTMLCanvasElement, bands: Float32Array, side: "left" | "right", thinking: number, now: number) {
+  const ctx = c.getContext("2d");
+  if (!ctx) return;
+  const { w, h, dpr } = fitCanvas(c);
+  ctx.clearRect(0, 0, w, h);
+  const n = bands.length;
+  const gap = Math.max(2 * dpr, (w / n) * 0.38);
+  const bw = Math.max(1.5 * dpr, w / n - gap);
+  const mid = h / 2;
+  ctx.shadowColor = "rgba(255,60,40,0.85)";
+  ctx.shadowBlur = 10 * dpr;
+  for (let i = 0; i < n; i++) {
+    const scan = thinking ? 0.18 * Math.max(0, Math.cos((now / 260 - i * 0.55) % (Math.PI * 2))) : 0;
+    const v = Math.max(bands[i], scan);
+    const bh = Math.max(2 * dpr, v * h * 0.92);
+    const pos = side === "left" ? n - 1 - i : i; // i = 0 sits next to the avatar
+    const x = pos * (bw + gap) + gap / 2;
+    const fade = 1 - (i / n) * 0.55;
+    const g = ctx.createLinearGradient(0, mid - bh / 2, 0, mid + bh / 2);
+    g.addColorStop(0, `rgba(255,140,70,${0.15 * fade})`);
+    g.addColorStop(0.5, `rgba(255,55,40,${0.95 * fade})`);
+    g.addColorStop(1, `rgba(255,140,70,${0.15 * fade})`);
+    ctx.fillStyle = g;
+    const r = Math.min(bw / 2, 3 * dpr);
+    ctx.beginPath();
+    ctx.roundRect(x, mid - bh / 2, bw, bh, r);
+    ctx.fill();
+  }
+}
+
+type StageProps = { variant: "panel" | "fullscreen"; thinking?: boolean; className?: string };
+
+/** The avatar with sound waves left and right. */
+export function CeoCinematicStage({ variant, thinking = false, className }: StageProps) {
+  const face = React.useRef<HTMLCanvasElement>(null);
+  const left = React.useRef<HTMLCanvasElement>(null);
+  const right = React.useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const reduced = useReducedMotion();
+  const thinkingRef = React.useRef(thinking);
+  React.useEffect(() => {
+    thinkingRef.current = thinking;
+  }, [thinking]);
+
+  React.useEffect(() => {
+    let atlas: Atlas | null = null;
+    let raf = 0;
+    let alive = true;
+    let cur = 0;
+    let acc = 0;
+    let last = performance.now();
+    let mouth = 0;
+    let shown = false;
+    const nBands = variant === "fullscreen" ? 28 : 14;
+    const raw = new Uint8Array(nBands);
+    const bands = new Float32Array(nBands);
+
+    loadAtlas()
+      .then((a) => {
+        if (!alive) return;
+        atlas = a;
+      })
+      .catch(() => alive && setFailed(true));
+
+    const pick = (a: Atlas, target: number, reach: number) => {
+      const { openness, perSheet, frames } = a.m;
+      let best = -1;
+      let bestCost = Infinity;
+      for (let k = 1; k <= reach; k++) {
+        const idx = (cur + k) % frames;
+        if (!a.images[Math.floor(idx / perSheet)]) continue;
+        // Match the mouth to the voice, and prefer the nearest frame so the head moves smoothly.
+        const cost = Math.abs(openness[idx] - target) + k * 0.014;
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = idx;
+        }
+      }
+      if (best >= 0) cur = best;
+    };
+
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const speaking = voiceBus.isSpeaking();
+      const lvl = speaking ? Math.min(1, voiceBus.level(now) * 1.15) : 0;
+      // Fast to open, a little slower to close, like a jaw.
+      mouth += (lvl - mouth) * Math.min(1, dt * (lvl > mouth ? 26 : 12));
+      const think = thinkingRef.current ? 0.5 + 0.5 * Math.sin(now / 380) : 0;
+
+      voiceBus.spectrum(raw, now);
+      for (let i = 0; i < nBands; i++) {
+        const v = (raw[i] / 255) ** 1.25 * (speaking ? 1 : reduced ? 0.25 : 0.6);
+        bands[i] += (v - bands[i]) * Math.min(1, dt * (v > bands[i] ? 30 : 9));
+      }
+      if (left.current) drawWaves(left.current, bands, "left", think, now);
+      if (right.current) drawWaves(right.current, bands, "right", think, now);
+
+      const a = atlas;
+      const c = face.current;
+      if (!a || !c || !a.images[0]) return;
+      if (!shown) {
+        shown = true;
+        setReady(true);
+      }
+      acc += dt;
+      const step = speaking ? 1 / a.m.fps : 1 / 14;
+      while (acc >= step) {
+        acc -= step;
+        pick(a, speaking ? mouth : 0.04, speaking ? 10 : 3);
+      }
+
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      const { w, h } = fitCanvas(c);
+      const { frameWidth: fw, frameHeight: fh, cols, perSheet } = a.m;
+      const img = a.images[Math.floor(cur / perSheet)];
+      if (!img) return;
+      const local = cur % perSheet;
+      const sx = (local % cols) * fw;
+      const sy = Math.floor(local / cols) * fh;
+      const breathe = reduced ? 1 : 1 + 0.007 * Math.sin(now / 1400);
+      const scale = Math.min(w / fw, h / fh) * breathe;
+      const dw = fw * scale;
+      const dh = fh * scale;
+      const dx = (w - dw) / 2;
+      const dy = h - dh; // shoulders sit on the bottom edge
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, sx, sy, fw, fh, dx, dy, dw, dh);
+
+      // Eyes glow with his voice (and pulse while he thinks).
+      const glow = 0.12 + 0.55 * mouth + 0.35 * think;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const [ex, ey] of EYES) {
+        const x = dx + ex * scale;
+        const y = dy + ey * scale;
+        const r = 26 * scale;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, `rgba(255,70,50,${0.55 * glow})`);
+        g.addColorStop(0.45, `rgba(255,40,30,${0.22 * glow})`);
+        g.addColorStop(1, "rgba(255,30,20,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [variant, reduced]);
+
+  const full = variant === "fullscreen";
+  return (
+    <div className={cn("relative flex items-center justify-center", className)} aria-hidden>
+      <canvas ref={left} className={cn("min-w-0 flex-1", full ? "h-[38vh]" : "h-24")} />
+      <div className={cn("relative shrink-0", full ? "aspect-[4/3] h-[min(80vh,72vw)]" : "aspect-[4/3] h-48")}>
+        <canvas
+          ref={face}
+          className="absolute inset-0 size-full"
+          style={{
+            // The video's background is near-black, not black: crush it and fade the edges so only the avatar shows.
+            filter: "brightness(0.97) contrast(1.16)",
+            maskImage: "radial-gradient(ellipse 56% 64% at 50% 52%, #000 62%, transparent 100%)",
+            WebkitMaskImage: "radial-gradient(ellipse 56% 64% at 50% 52%, #000 62%, transparent 100%)",
+          }}
+        />
+        {!ready && (
+          <div className="absolute inset-0 grid place-items-center">
+            <span className={cn("rounded-full border border-red-500/40 motion-safe:animate-ping", full ? "size-24" : "size-10")} />
+            <span className="absolute text-[11px] text-red-300/70">{failed ? "Avatar unavailable" : "Waking up…"}</span>
+          </div>
+        )}
+      </div>
+      <canvas ref={right} className={cn("min-w-0 flex-1", full ? "h-[38vh]" : "h-24")} />
+    </div>
+  );
+}
+
+type FullscreenProps = {
+  onClose: () => void;
+  thinking: boolean;
+  listening: "off" | "browser" | "recording" | "transcribing";
+  micAvailable: boolean;
+  onMic: () => void;
+  onStopMic: () => void;
+  liveText: string;
+};
+
+/** Full screen: nothing but the avatar talking, with the waves; a quiet mic and close button. */
+export function CeoCinematicFullscreen({ onClose, thinking, listening, micAvailable, onMic, onStopMic, liveText }: FullscreenProps) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const closing = React.useRef(false);
+  const close = React.useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    onClose();
+  }, [onClose]);
+
+  React.useEffect(() => {
+    const el = root.current;
+    // The browser's real full screen; if it's refused, the overlay still fills the window.
+    if (el?.requestFullscreen && !document.fullscreenElement) void el.requestFullscreen().catch(() => {});
+    const onFs = () => {
+      if (!document.fullscreenElement) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("fullscreenchange", onFs);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFs);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [close]);
+
+  const busy = listening !== "off";
+  return (
+    <div ref={root} role="dialog" aria-label="The CEO, full screen" className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black">
+      <CeoCinematicStage variant="fullscreen" thinking={thinking} className="w-full px-[3vw]" />
+      {busy && <p className="absolute bottom-28 max-w-[70vw] text-center text-sm text-red-200/80">{listening === "transcribing" ? "Transcribing…" : liveText || "Listening…"}</p>}
+      <div className="absolute bottom-8 flex items-center gap-4">
+        {micAvailable && (
+          <button
+            type="button"
+            onClick={busy ? onStopMic : onMic}
+            disabled={listening === "transcribing" || thinking}
+            aria-label={busy ? "Stop and send" : "Speak to the CEO"}
+            className={cn(
+              "grid size-14 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:opacity-40",
+              busy ? "border-red-500 bg-red-500/20 text-red-300 motion-safe:animate-pulse" : "border-white/15 bg-white/5 text-white/60 hover:border-red-500/60 hover:text-red-300",
+            )}
+          >
+            {busy ? <Square className="size-5 fill-current" /> : <Mic className="size-6" />}
+          </button>
+        )}
+      </div>
+      <button type="button" onClick={close} aria-label="Leave full screen" className="absolute right-5 top-5 rounded-full p-2 text-white/35 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400">
+        <X className="size-6" />
+      </button>
+    </div>
+  );
+}

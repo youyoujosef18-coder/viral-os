@@ -12,6 +12,8 @@
  * Web Audio graph: browsers add a 128-sample delay inside feedback loops, which would detune the comb.
  */
 
+import { voiceBus } from "./voice-bus";
+
 export type UltronPlayback = { stop: () => void; done: Promise<void> };
 
 /** OpenUltron's fx() on mono samples. `k` 0 = clean voice, 1 = the default, 2 = heavy. */
@@ -99,10 +101,18 @@ export async function playUltron(mp3: ArrayBuffer, amount = 1): Promise<UltronPl
   out.getChannelData(0).set(ultronFx(mono, decoded.sampleRate, amount));
   const src = c.createBufferSource();
   src.buffer = out;
-  src.connect(c.destination);
+  // The analyser lets the cinematic avatar move its mouth with the voice.
+  const analyser = c.createAnalyser();
+  analyser.fftSize = 512;
+  analyser.smoothingTimeConstant = 0.5;
+  src.connect(analyser).connect(c.destination);
   let finish: () => void = () => {};
   const done = new Promise<void>((r) => (finish = r));
-  src.addEventListener("ended", () => finish());
+  src.addEventListener("ended", () => {
+    voiceBus.stop();
+    finish();
+  });
+  voiceBus.attach(analyser);
   src.start();
   return {
     done,
