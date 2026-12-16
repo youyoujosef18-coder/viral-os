@@ -12,7 +12,7 @@
  * Web Audio graph: browsers add a 128-sample delay inside feedback loops, which would detune the comb.
  */
 
-import { voiceBus } from "./voice-bus";
+import { voiceBus, voiceEnvelope } from "./voice-bus";
 
 export type UltronPlayback = { stop: () => void; done: Promise<void> };
 
@@ -97,8 +97,17 @@ export async function playUltron(mp3: ArrayBuffer, amount = 1): Promise<UltronPl
     const data = decoded.getChannelData(ch);
     for (let i = 0; i < mono.length; i++) mono[i] += data[i] / decoded.numberOfChannels;
   }
-  const out = c.createBuffer(1, mono.length, decoded.sampleRate);
-  out.getChannelData(0).set(ultronFx(mono, decoded.sampleRate, amount));
+  return playUltronSamples(mono, decoded.sampleRate, amount);
+}
+
+/** Play mono samples through the Ultron effect, driving the avatar's mouth from them. */
+export async function playUltronSamples(mono: Float32Array, sampleRate: number, amount = 1): Promise<UltronPlayback> {
+  const c = audioContext();
+  if (c.state === "suspended") await c.resume();
+  const out = c.createBuffer(1, mono.length, sampleRate);
+  const voiced = ultronFx(mono, sampleRate, amount);
+  out.getChannelData(0).set(voiced);
+  const env = voiceEnvelope(voiced, sampleRate);
   const src = c.createBufferSource();
   src.buffer = out;
   // The analyser lets the cinematic avatar move its mouth with the voice.
@@ -112,8 +121,10 @@ export async function playUltron(mp3: ArrayBuffer, amount = 1): Promise<UltronPl
     voiceBus.stop();
     finish();
   });
-  voiceBus.attach(analyser);
-  src.start();
+  // Start on a known audio-clock time so the mouth can follow the exact sample being heard.
+  const start = c.currentTime + 0.05;
+  voiceBus.attach(analyser, { ctx: c, start, hop: 0.01, env });
+  src.start(start);
   return {
     done,
     stop: () => {

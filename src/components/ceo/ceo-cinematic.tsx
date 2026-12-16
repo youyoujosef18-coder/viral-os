@@ -11,8 +11,14 @@ import { cn } from "@/lib/client/utils";
  * Silent, he idles with his mouth closed and his head drifting slightly, so he never looks frozen.
  */
 
-type Manifest = { fps: number; frameWidth: number; frameHeight: number; cols: number; rows: number; perSheet: number; frames: number; sheets: string[]; openness: number[] };
-type Atlas = { m: Manifest; images: (HTMLImageElement | null)[] };
+type Mouth = { sheet: string; baseFrame: number; patch: { x: number; y: number; w: number; h: number }; levels: number[] };
+type Manifest = { fps: number; frameWidth: number; frameHeight: number; cols: number; rows: number; perSheet: number; frames: number; sheets: string[]; openness: number[]; mouth?: Mouth };
+/**
+ * `mouthImg`: mouth shapes from closed to wide open, cut from the video, aligned to the base frame's face
+ * and feathered. While he speaks, the head holds the base frame and the mouth shape follows the voice:
+ * any shape can show on any frame, so the lips keep up with the sound.
+ */
+type Atlas = { m: Manifest; images: (HTMLImageElement | null)[]; mouthImg: HTMLImageElement | null };
 
 const BASE = "/ceo-avatar/";
 // Eye centres in a 600×450 frame (from the source video's 1280×720 frames).
@@ -27,23 +33,23 @@ function loadAtlas(): Promise<Atlas> {
       return r.json() as Promise<Manifest>;
     })
     .then((m) => {
-      const atlas: Atlas = { m, images: m.sheets.map(() => null) };
-      m.sheets.reduce<Promise<void>>(
-        (p, file, i) =>
-          p.then(
-            () =>
-              new Promise<void>((resolve) => {
-                const img = new Image();
-                img.decoding = "async";
-                img.onload = () => {
-                  atlas.images[i] = img;
-                  resolve();
-                };
-                img.onerror = () => resolve();
-                img.src = BASE + file;
-              }),
-          ),
-        Promise.resolve(),
+      const atlas: Atlas = { m, images: m.sheets.map(() => null), mouthImg: null };
+      const load = (file: string, done: (img: HTMLImageElement) => void) =>
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.decoding = "async";
+          img.onload = () => {
+            done(img);
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = BASE + file;
+        });
+      // The speaking face first (its sheet and the mouths), then the rest for idle poses.
+      const baseSheet = m.mouth ? Math.floor(m.mouth.baseFrame / m.perSheet) : 0;
+      const order = [baseSheet, ...m.sheets.map((_, i) => i).filter((i) => i !== baseSheet)];
+      void (m.mouth ? load(m.mouth.sheet, (img) => (atlas.mouthImg = img)) : Promise.resolve()).then(() =>
+        order.reduce<Promise<void>>((p, i) => p.then(() => load(m.sheets[i], (img) => (atlas.images[i] = img))), Promise.resolve()),
       );
       return atlas;
     })
@@ -210,9 +216,11 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       const speaking = voiceBus.isSpeaking();
-      const lvl = speaking ? Math.min(1, voiceBus.level(now) * 1.15) : 0;
-      // Fast to open, a little slower to close, like a jaw.
-      mouth += (lvl - mouth) * Math.min(1, dt * (lvl > mouth ? 26 : 12));
+      const lvl = speaking ? Math.min(1, voiceBus.level(now) * (voiceBus.isPrecise() ? 1 : 1.15)) : 0;
+      // The real voice is already shaped like a jaw on the audio clock: use it as is. The browser
+      // voice's estimate gets smoothed: fast to open, a little slower to close.
+      if (voiceBus.isPrecise() || !speaking) mouth = lvl;
+      else mouth += (lvl - mouth) * Math.min(1, dt * (lvl > mouth ? 26 : 12));
       const think = thinkingRef.current ? 0.5 + 0.5 * Math.sin(now / 380) : 0;
 
       // Waves only move with sound; silent, they lie flat with a faint pulse.
@@ -226,14 +234,22 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
 
       const a = atlas;
       const c = face.current;
-      if (!a || !c || !a.images[0]) return;
-      if (cur < 0) cur = closedNear(a, 0, false);
+      if (!a || !c) return;
+      const mouthRig = a.m.mouth && a.mouthImg && loaded(a, a.m.mouth.baseFrame) ? a.m.mouth : null;
+      if (cur < 0) {
+        if (mouthRig) cur = mouthRig.baseFrame;
+        else if (a.images.some(Boolean)) cur = closedNear(a, 0, false);
+        else return;
+      }
       if (!shown) {
         shown = true;
         setReady(true);
       }
 
-      if (speaking) {
+      if (speaking && mouthRig) {
+        // Hold the speaking face; the mouth is drawn on top below.
+        if (cur !== mouthRig.baseFrame && fadeFrom < 0) show(mouthRig.baseFrame, now, 140);
+      } else if (speaking) {
         acc += dt;
         while (acc >= 1 / a.m.fps) {
           acc -= 1 / a.m.fps;
@@ -241,7 +257,7 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
         }
       } else {
         acc = 0;
-        if (wasSpeaking || a.m.openness[cur] >= 0.12) {
+        if ((wasSpeaking && !mouthRig) || a.m.openness[cur] >= 0.12) {
           // He just finished: close the mouth softly.
           show(closedNear(a, cur, false), now, 260);
           nextPose = now + 5000 + Math.random() * 4000;
@@ -276,6 +292,26 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
       if (f < 1) drawFrame(ctx, a, fadeFrom, 1, x, y, dw, dh);
       else fadeFrom = -1;
       drawFrame(ctx, a, cur, f, x, y, dw, dh);
+
+      // The mouth, following the voice: blend the two nearest shapes for the current opening.
+      if (mouthRig && a.mouthImg && cur === mouthRig.baseFrame && mouth > 0.01) {
+        const lv = mouthRig.levels;
+        const target = Math.min(1, mouth ** 0.85);
+        let k = 0;
+        while (k < lv.length - 2 && lv[k + 1] <= target) k++;
+        const frac = Math.max(0, Math.min(1, (target - lv[k]) / (lv[k + 1] - lv[k] || 1)));
+        const { x: px, y: py, w: pw, h: ph } = mouthRig.patch;
+        const tx = x + px * scale;
+        const ty = y + py * scale;
+        const put = (idx: number, alpha: number) => {
+          if (idx <= 0 || alpha <= 0.001) return; // shape 0 is the base face itself
+          ctx.globalAlpha = alpha * f;
+          ctx.drawImage(a.mouthImg!, idx * pw, 0, pw, ph, tx, ty, pw * scale, ph * scale);
+        };
+        put(k, 1);
+        put(k + 1, frac);
+        ctx.globalAlpha = 1;
+      }
 
       // Eyes: glow with his voice, breathe softly when idle, pulse while he thinks.
       const idleGlow = reduced ? 0 : 0.08 * (0.5 + 0.5 * Math.sin(t / 1.7));
