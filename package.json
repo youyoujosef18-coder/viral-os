@@ -23,7 +23,8 @@
     "make-owner": "tsx scripts/make-owner.ts",
     "test:e2e:admin": "node tests/e2e/admin.mjs",
     "test:e2e:fuzz": "node tests/e2e/api-fuzz.mjs",
-    "test:e2e:crawl": "node tests/e2e/crawl.mjs"
+    "test:e2e:crawl": "node tests/e2e/crawl.mjs",
+    "test:e2e:avatar": "node tests/e2e/ceo-avatar.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

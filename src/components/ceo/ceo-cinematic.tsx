@@ -132,11 +132,16 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
     let atlas: Atlas | null = null;
     let raf = 0;
     let alive = true;
-    let cur = 0;
+    let cur = -1; // frame on screen
+    let fadeFrom = -1; // frame fading out (head-pose changes and the end of a sentence)
+    let fadeStart = 0;
+    let fadeMs = 0;
     let acc = 0;
     let last = performance.now();
     let mouth = 0;
     let shown = false;
+    let wasSpeaking = false;
+    let nextPose = 0;
     const nBands = variant === "fullscreen" ? 28 : 14;
     const raw = new Uint8Array(nBands);
     const bands = new Float32Array(nBands);
@@ -148,21 +153,56 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
       })
       .catch(() => alive && setFailed(true));
 
-    const pick = (a: Atlas, target: number, reach: number) => {
-      const { openness, perSheet, frames } = a.m;
+    const loaded = (a: Atlas, idx: number) => !!a.images[Math.floor(idx / a.m.perSheet)];
+    /** Frames with the mouth shut: the only ones shown while he is silent. */
+    const closedFrames = (a: Atlas) => a.m.openness.map((o, i) => (o < 0.12 && loaded(a, i) ? i : -1)).filter((i) => i >= 0);
+
+    const show = (idx: number, now: number, ms: number) => {
+      if (idx === cur) return;
+      fadeFrom = cur;
+      fadeStart = now;
+      fadeMs = ms;
+      cur = idx;
+    };
+
+    /** While speaking: the nearby frame whose mouth opening matches the voice. */
+    const pickSpeaking = (a: Atlas, target: number) => {
+      const { openness, frames } = a.m;
       let best = -1;
       let bestCost = Infinity;
-      for (let k = 1; k <= reach; k++) {
+      for (let k = 1; k <= 10; k++) {
         const idx = (cur + k) % frames;
-        if (!a.images[Math.floor(idx / perSheet)]) continue;
-        // Match the mouth to the voice, and prefer the nearest frame so the head moves smoothly.
+        if (!loaded(a, idx)) continue;
+        // Prefer the nearest frame so the head moves smoothly.
         const cost = Math.abs(openness[idx] - target) + k * 0.014;
         if (cost < bestCost) {
           bestCost = cost;
           best = idx;
         }
       }
-      if (best >= 0) cur = best;
+      if (best >= 0) {
+        fadeFrom = -1;
+        cur = best;
+      }
+    };
+
+    /** Silent: settle on the closed-mouth frame nearest to where he is (or, now and then, another pose). */
+    const closedNear = (a: Atlas, from: number, random: boolean) => {
+      const closed = closedFrames(a);
+      if (!closed.length) return from;
+      if (random) return closed[Math.floor(Math.random() * closed.length)];
+      const n = a.m.frames;
+      return closed.reduce((b, i) => ((i - from + n) % n < (b - from + n) % n ? i : b), closed[0]);
+    };
+
+    const drawFrame = (ctx: CanvasRenderingContext2D, a: Atlas, idx: number, alpha: number, x: number, y: number, dw: number, dh: number) => {
+      const img = a.images[Math.floor(idx / a.m.perSheet)];
+      if (!img || alpha <= 0) return;
+      const { frameWidth: fw, frameHeight: fh, cols, perSheet } = a.m;
+      const local = idx % perSheet;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(img, (local % cols) * fw, Math.floor(local / cols) * fh, fw, fh, x, y, dw, dh);
+      ctx.globalAlpha = 1;
     };
 
     const tick = (now: number) => {
@@ -175,9 +215,10 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
       mouth += (lvl - mouth) * Math.min(1, dt * (lvl > mouth ? 26 : 12));
       const think = thinkingRef.current ? 0.5 + 0.5 * Math.sin(now / 380) : 0;
 
+      // Waves only move with sound; silent, they lie flat with a faint pulse.
       voiceBus.spectrum(raw, now);
       for (let i = 0; i < nBands; i++) {
-        const v = (raw[i] / 255) ** 1.25 * (speaking ? 1 : reduced ? 0.25 : 0.6);
+        const v = speaking ? (raw[i] / 255) ** 1.25 : 0.025 + (reduced ? 0 : 0.012 * Math.sin(now / 900 + i * 0.5));
         bands[i] += (v - bands[i]) * Math.min(1, dt * (v > bands[i] ? 30 : 9));
       }
       if (left.current) drawWaves(left.current, bands, "left", think, now);
@@ -186,53 +227,75 @@ export function CeoCinematicStage({ variant, thinking = false, className }: Stag
       const a = atlas;
       const c = face.current;
       if (!a || !c || !a.images[0]) return;
+      if (cur < 0) cur = closedNear(a, 0, false);
       if (!shown) {
         shown = true;
         setReady(true);
       }
-      acc += dt;
-      const step = speaking ? 1 / a.m.fps : 1 / 14;
-      while (acc >= step) {
-        acc -= step;
-        pick(a, speaking ? mouth : 0.04, speaking ? 10 : 3);
+
+      if (speaking) {
+        acc += dt;
+        while (acc >= 1 / a.m.fps) {
+          acc -= 1 / a.m.fps;
+          pickSpeaking(a, mouth);
+        }
+      } else {
+        acc = 0;
+        if (wasSpeaking || a.m.openness[cur] >= 0.12) {
+          // He just finished: close the mouth softly.
+          show(closedNear(a, cur, false), now, 260);
+          nextPose = now + 5000 + Math.random() * 4000;
+        } else if (!reduced && now > nextPose) {
+          // Shift his pose now and then, slowly, mouth still shut.
+          show(closedNear(a, cur, true), now, 1400);
+          nextPose = now + 6000 + Math.random() * 5000;
+        }
       }
+      wasSpeaking = speaking;
 
       const ctx = c.getContext("2d");
       if (!ctx) return;
       const { w, h } = fitCanvas(c);
-      const { frameWidth: fw, frameHeight: fh, cols, perSheet } = a.m;
-      const img = a.images[Math.floor(cur / perSheet)];
-      if (!img) return;
-      const local = cur % perSheet;
-      const sx = (local % cols) * fw;
-      const sy = Math.floor(local / cols) * fh;
-      const breathe = reduced ? 1 : 1 + 0.007 * Math.sin(now / 1400);
-      const scale = Math.min(w / fw, h / fh) * breathe;
+      const { frameWidth: fw, frameHeight: fh } = a.m;
+      // Alive: slow sway, a slight tilt from the neck, breathing. Calmer while he talks.
+      const m = reduced ? 0 : speaking ? 0.45 : 1;
+      const t = now / 1000;
+      const tx = (Math.sin(t / 3.3) * 0.011 + Math.sin(t / 7.1) * 0.006) * w * m;
+      const ty = Math.sin(t / 2.6) * 0.006 * h * m;
+      const rot = (Math.sin(t / 4.1) * 0.011 + Math.sin(t / 9.3) * 0.005) * m;
+      const scale = Math.min(w / fw, h / fh) * (1.03 + (reduced ? 0 : 0.01 * Math.sin(t / 1.9) + 0.008 * Math.sin(t / 8.7)));
       const dw = fw * scale;
       const dh = fh * scale;
-      const dx = (w - dw) / 2;
-      const dy = h - dh; // shoulders sit on the bottom edge
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(img, sx, sy, fw, fh, dx, dy, dw, dh);
+      ctx.translate(w / 2 + tx, h + ty);
+      ctx.rotate(rot);
+      const x = -dw / 2;
+      const y = -dh + dh * 0.015; // shoulders on the bottom edge, pivot at the neck
+      const f = fadeFrom >= 0 && fadeMs > 0 ? Math.min(1, (now - fadeStart) / fadeMs) : 1;
+      if (f < 1) drawFrame(ctx, a, fadeFrom, 1, x, y, dw, dh);
+      else fadeFrom = -1;
+      drawFrame(ctx, a, cur, f, x, y, dw, dh);
 
-      // Eyes glow with his voice (and pulse while he thinks).
-      const glow = 0.12 + 0.55 * mouth + 0.35 * think;
-      ctx.save();
+      // Eyes: glow with his voice, breathe softly when idle, pulse while he thinks.
+      const idleGlow = reduced ? 0 : 0.08 * (0.5 + 0.5 * Math.sin(t / 1.7));
+      const glow = 0.12 + idleGlow + 0.55 * mouth + 0.35 * think;
       ctx.globalCompositeOperation = "lighter";
       for (const [ex, ey] of EYES) {
-        const x = dx + ex * scale;
-        const y = dy + ey * scale;
+        const gx = x + ex * scale;
+        const gy = y + ey * scale;
         const r = 26 * scale;
-        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, r);
         g.addColorStop(0, `rgba(255,70,50,${0.55 * glow})`);
         g.addColorStop(0.45, `rgba(255,40,30,${0.22 * glow})`);
         g.addColorStop(1, "rgba(255,30,20,0)");
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.arc(gx, gy, r, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
+      ctx.globalCompositeOperation = "source-over";
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
     };
     raf = requestAnimationFrame(tick);
     return () => {
