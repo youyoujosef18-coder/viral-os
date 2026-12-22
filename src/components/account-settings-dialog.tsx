@@ -68,8 +68,8 @@ function AccountSettingsForm({ connection, onClose }: { connection: Connection; 
           <Field label="Country the account was registered in" htmlFor="acct-market" hint="TikTok shows an account's videos first in the country it was created in (phone SIM and network at sign-up), whatever is set here. Set it to match, so USA or France posts only go to the right accounts.">
             <Select id="acct-market" className="w-64" value={posting.market ?? ""} onChange={(e) => setPosting({ market: (e.target.value || undefined) as "us" | "fr" | undefined })}>
               <option value="">Not set / other country</option>
-              <option value="us">🇺🇸 USA</option>
-              <option value="fr">🇫🇷 France</option>
+              <option value="us">USA</option>
+              <option value="fr">France</option>
             </Select>
           </Field>
           <div className="grid gap-4 md:grid-cols-2">

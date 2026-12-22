@@ -15,6 +15,7 @@ import { MediaPicker } from "@/components/ui/media-picker";
 import { CaptionEditor } from "@/components/ui/caption-editor";
 import { cn, fmtDate, fmtRelative, statusLabel, PLATFORM_LABEL } from "@/lib/client/utils";
 import { accountMarket, displayName, isPaused, withFooter } from "@/lib/account-settings";
+import { MarketFlag } from "@/components/ui/market-flag";
 import { MARKETS, MARKET_IDS, MARKET_MAX_HASHTAGS, type MarketId, type MarketSlot } from "@/lib/markets";
 import { PublisherChat } from "@/components/publishing/publisher-chat";
 
@@ -52,7 +53,7 @@ export default function PublishingPage() {
   const counts = (posts.data ?? []).flatMap((p) => p.targets).reduce<Record<string, number>>((a, t) => ((a[t.status] = (a[t.status] ?? 0) + 1), a), {});
 
   const cols: Column<Post>[] = [
-    { key: "title", header: "Post", cell: (p) => <span className="font-medium">{p.market && <span className="mr-1.5" title={`Target market: ${MARKETS[p.market].label}`} aria-label={`Target market: ${MARKETS[p.market].label}`}>{MARKETS[p.market].flag}</span>}{p.title}</span>, sortValue: (p) => p.title },
+    { key: "title", header: "Post", cell: (p) => <span className="font-medium">{p.market && <span className="mr-1.5" title={`Target market: ${MARKETS[p.market].label}`}><MarketFlag market={p.market} /></span>}{p.title}</span>, sortValue: (p) => p.title },
     { key: "targets", header: "Destinations", cell: (p) => <span className="flex items-center gap-1.5">{p.targets.map((t) => <span key={t.id} title={`${PLATFORM_LABEL[t.platform]}: ${statusLabel(t.status)}`} className="relative"><PlatformMark platform={t.platform} /><span className={cn("absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-panel", t.status === "published" ? "bg-success" : ["failed", "requires_user_action", "platform_approval_required"].includes(t.status) ? "bg-danger" : ACTIVE.includes(t.status) ? "bg-cyan" : "bg-faint")} /></span>)}{!p.targets.length && <span className="text-xs text-faint">None</span>}</span> },
     { key: "status", header: "Status", cell: (p) => <StatusBadge status={p.status} />, sortValue: (p) => p.status },
     { key: "when", header: "Scheduled / updated", cell: (p) => <span className="text-xs text-muted">{p.scheduledAt ? fmtDate(p.scheduledAt, true, p.timezone) : `Edited ${fmtRelative(p.updatedAt)}`}</span>, sortValue: (p) => p.scheduledAt ?? p.updatedAt },
@@ -270,7 +271,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
             <>
               {market && (
                 <p className="text-xs text-muted">
-                  {MARKETS[market].flag} Choose accounts registered in {MARKETS[market].label}: TikTok shows a video first in the country its account was registered in. Set each account&apos;s country in <Link href="/settings?tab=connections" className="text-violet underline">Settings → Connections → Account settings</Link>.
+                  <MarketFlag market={market} className="mr-1 h-3 w-[18px]" /> Choose accounts registered in {MARKETS[market].label}: TikTok shows a video first in the country its account was registered in. Set each account&apos;s country in <Link href="/settings?tab=connections" className="text-violet underline">Settings → Connections → Account settings</Link>.
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
@@ -278,7 +279,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
                   const on = targets.some((t) => t.connectionId === c.id);
                   const acct = accountMarket(c.settings);
                   const mismatch = !!market && !!acct && acct !== market;
-                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{displayName(c)}{acct && <span title={`Registered in ${MARKETS[acct].label}`} aria-label={`Registered in ${MARKETS[acct].label}`}>{MARKETS[acct].flag}</span>}{mismatch && <Badge tone="danger">other country</Badge>}{market && !acct && c.platform === "tiktok" && <Badge tone="warning">country not set</Badge>}{c.status !== "active" && <Badge tone="warning">check</Badge>}{isPaused(c.settings) && <Badge tone="warning">paused</Badge>}</button>;
+                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{displayName(c)}{acct && <span title={`Registered in ${MARKETS[acct].label}`}><MarketFlag market={acct} /></span>}{mismatch && <Badge tone="danger">other country</Badge>}{market && !acct && c.platform === "tiktok" && <Badge tone="warning">country not set</Badge>}{c.status !== "active" && <Badge tone="warning">check</Badge>}{isPaused(c.settings) && <Badge tone="warning">paused</Badge>}</button>;
                 })}
               </div>
               {targets.map((t) => {
@@ -441,7 +442,7 @@ function PostDetailDialog({ id, onClose, onEdit }: { id: string; onClose: () => 
 
 /** USA / France / no market. */
 function MarketPicker({ value, onChange }: { value: MarketId | null; onChange: (m: MarketId | null) => void }) {
-  const opts: { id: MarketId | null; label: string; flag: string }[] = [{ id: null, label: "Any", flag: "" }, ...MARKET_IDS.map((id) => ({ id, label: MARKETS[id].label, flag: MARKETS[id].flag }))];
+  const opts: { id: MarketId | null; label: string }[] = [{ id: null, label: "Any" }, ...MARKET_IDS.map((id) => ({ id, label: MARKETS[id].label }))];
   return (
     <div className="rounded-md border border-line-soft bg-ink-2 p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -449,7 +450,7 @@ function MarketPicker({ value, onChange }: { value: MarketId | null; onChange: (
         <div role="radiogroup" aria-label="Target market" className="flex flex-wrap gap-2">
           {opts.map((o) => (
             <button key={o.label} type="button" role="radio" aria-checked={value === o.id} onClick={() => onChange(o.id)} className={cn("rounded-md border px-3 py-1.5 text-[13px] transition-colors", value === o.id ? "border-violet bg-violet/10" : "border-line hover:border-faint")}>
-              {o.flag && <span className="mr-1.5" aria-hidden>{o.flag}</span>}{o.label}
+              {o.id && <MarketFlag market={o.id} className="mr-1.5 h-3 w-[18px]" />}{o.label}
             </button>
           ))}
         </div>
@@ -470,7 +471,7 @@ function BestTimes({ market, connectionIds, onPick, selected }: { market: Market
   const m = MARKETS[market];
   return (
     <div className="rounded-md border border-line-soft bg-ink-2 p-3">
-      <p className="flex items-center gap-1.5 text-[13px] font-medium"><Clock className="size-4 text-muted" aria-hidden /> Best times in {m.flag} {m.label} <span className="text-xs font-normal text-muted">({m.timeZone})</span></p>
+      <p className="flex items-center gap-1.5 text-[13px] font-medium"><Clock className="size-4 text-muted" aria-hidden /> Best times in <MarketFlag market={market} /> {m.label} <span className="text-xs font-normal text-muted">({m.timeZone})</span></p>
       {q.isLoading ? (
         <SkeletonRows rows={1} />
       ) : q.error ? (
