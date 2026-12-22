@@ -630,6 +630,8 @@ export const posts = pgTable(
     status: publishStatusEnum("status").notNull().default("draft"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     timezone: text("timezone").notNull().default("UTC"),
+    /** Target market (us / fr): the post goes to accounts registered there, at its peak hours. */
+    market: text("market").$type<"us" | "fr">(),
     duplicatedFrom: uuid("duplicated_from"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

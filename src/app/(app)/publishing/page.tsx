@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { fromZonedTime, toZonedTime, format as fmtTz } from "date-fns-tz";
 import { toast } from "sonner";
-import { Send, Plus, CalendarClock, Save, Copy, Trash2, RotateCw, Ban, ExternalLink, Pencil, Repeat2, PlugZap, Eye } from "lucide-react";
+import { Send, Plus, CalendarClock, Save, Copy, Trash2, RotateCw, Ban, ExternalLink, Pencil, Repeat2, PlugZap, Eye, Languages, Clock, Globe } from "lucide-react";
 import { api, errorText } from "@/lib/client/api";
 import { useAction, useApiQuery, useConnections, useMe, type Connection, type MediaAsset } from "@/lib/client/hooks";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Panel, Select, SkeletonRows, Switch, TabPanel, Tabs, Textarea } from "@/components/ui/primitives";
@@ -14,11 +14,12 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { MediaPicker } from "@/components/ui/media-picker";
 import { CaptionEditor } from "@/components/ui/caption-editor";
 import { cn, fmtDate, fmtRelative, statusLabel, PLATFORM_LABEL } from "@/lib/client/utils";
-import { displayName, isPaused, withFooter } from "@/lib/account-settings";
+import { accountMarket, displayName, isPaused, withFooter } from "@/lib/account-settings";
+import { MARKETS, MARKET_IDS, MARKET_MAX_HASHTAGS, type MarketId, type MarketSlot } from "@/lib/markets";
 import { PublisherChat } from "@/components/publishing/publisher-chat";
 
 type Target = { id: string; postId: string; connectionId: string | null; platform: string; title: string | null; caption: string; hashtags: string[]; privacy: string; options: Record<string, unknown>; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; attempts: number; nextAttemptAt: string | null; providerPostId: string | null; publicationUrl: string | null; publishedAt: string | null; lastError: string | null; lastErrorCode: string | null; idempotencyKey: string };
-type Post = { id: string; title: string; baseCaption: string; projectId: string | null; mediaAssetId: string | null; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; timezone: string; updatedAt: string; createdAt: string; targets: Target[] };
+type Post = { id: string; title: string; baseCaption: string; projectId: string | null; mediaAssetId: string | null; thumbnailAssetId: string | null; status: string; scheduledAt: string | null; timezone: string; market: MarketId | null; updatedAt: string; createdAt: string; targets: Target[] };
 type PostDetail = Post & { events: { id: string; targetId: string; status: string; message: string; createdAt: string }[] };
 
 const ACTIVE = ["queued", "uploading", "processing", "scheduled"];
@@ -51,7 +52,7 @@ export default function PublishingPage() {
   const counts = (posts.data ?? []).flatMap((p) => p.targets).reduce<Record<string, number>>((a, t) => ((a[t.status] = (a[t.status] ?? 0) + 1), a), {});
 
   const cols: Column<Post>[] = [
-    { key: "title", header: "Post", cell: (p) => <span className="font-medium">{p.title}</span>, sortValue: (p) => p.title },
+    { key: "title", header: "Post", cell: (p) => <span className="font-medium">{p.market && <span className="mr-1.5" title={`Target market: ${MARKETS[p.market].label}`} aria-label={`Target market: ${MARKETS[p.market].label}`}>{MARKETS[p.market].flag}</span>}{p.title}</span>, sortValue: (p) => p.title },
     { key: "targets", header: "Destinations", cell: (p) => <span className="flex items-center gap-1.5">{p.targets.map((t) => <span key={t.id} title={`${PLATFORM_LABEL[t.platform]}: ${statusLabel(t.status)}`} className="relative"><PlatformMark platform={t.platform} /><span className={cn("absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-panel", t.status === "published" ? "bg-success" : ["failed", "requires_user_action", "platform_approval_required"].includes(t.status) ? "bg-danger" : ACTIVE.includes(t.status) ? "bg-cyan" : "bg-faint")} /></span>)}{!p.targets.length && <span className="text-xs text-faint">None</span>}</span> },
     { key: "status", header: "Status", cell: (p) => <StatusBadge status={p.status} />, sortValue: (p) => p.status },
     { key: "when", header: "Scheduled / updated", cell: (p) => <span className="text-xs text-muted">{p.scheduledAt ? fmtDate(p.scheduledAt, true, p.timezone) : `Edited ${fmtRelative(p.updatedAt)}`}</span>, sortValue: (p) => p.scheduledAt ?? p.updatedAt },
@@ -86,7 +87,7 @@ export default function PublishingPage() {
 type TargetDraft = { connectionId: string; platform: string; title: string; caption: string; hashtags: string; privacy: string; options: Record<string, unknown>; thumbnailAssetId: string | null; customCaption: boolean };
 
 // A new destination starts from that account's own settings (Settings → Connections → Account settings).
-function defaultsFor(c: Connection): TargetDraft {
+function defaultsFor(c: Connection, marketTags?: string[] | null): TargetDraft {
   const p = c.settings?.posting ?? {};
   const fallbackPrivacy = c.platform === "tiktok" ? "SELF_ONLY" : c.platform === "youtube" ? "private" : "public";
   const privacy = p.defaultPrivacy && PRIVACY[c.platform]?.some((o) => o.value === p.defaultPrivacy) ? p.defaultPrivacy : fallbackPrivacy;
@@ -96,7 +97,8 @@ function defaultsFor(c: Connection): TargetDraft {
       : c.platform === "instagram"
         ? { shareToFeed: p.instagram?.shareToFeed ?? true }
         : { disableComment: p.tiktok?.disableComment ?? false, disableDuet: p.tiktok?.disableDuet ?? false, disableStitch: p.tiktok?.disableStitch ?? false, isAiGenerated: p.tiktok?.isAiGenerated ?? false };
-  const hashtags = (p.defaultHashtags ?? []).map((h) => `#${h.replace(/^#+/, "")}`).join(" ");
+  // A localized post uses its market hashtags instead of the account's defaults.
+  const hashtags = (marketTags ?? p.defaultHashtags ?? []).map((h) => `#${h.replace(/^#+/, "")}`).join(" ");
   return { connectionId: c.id, platform: c.platform, title: "", caption: "", hashtags, privacy, options, thumbnailAssetId: null, customCaption: false };
 }
 
@@ -112,6 +114,9 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
     post?.targets.filter((t) => t.connectionId).map((t) => ({ connectionId: t.connectionId!, platform: t.platform, title: t.title ?? "", caption: t.caption, hashtags: t.hashtags.map((h) => `#${h}`).join(" "), privacy: t.privacy, options: t.options, thumbnailAssetId: t.thumbnailAssetId, customCaption: !!t.caption && t.caption !== post.baseCaption })) ?? [],
   );
   const [tab, setTab] = React.useState("content");
+  const [market, setMarketRaw] = React.useState<MarketId | null>(post?.market ?? null);
+  const [marketTags, setMarketTags] = React.useState<string[] | null>(null);
+  const [localizing, setLocalizing] = React.useState(false);
   // Editing a scheduled post keeps it scheduled at its saved time unless the user changes that.
   const wasScheduled = post?.status === "scheduled" && !!post.scheduledAt;
   const [mode, setMode] = React.useState<"draft" | "now" | "schedule">(wasScheduled ? "schedule" : "draft");
@@ -135,8 +140,33 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
   const [errors, setErrors] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
 
+  // Target market: schedule in its time zone; its accounts, hashtags and repeats are checked when queued.
+  const setMarket = (m: MarketId | null) => {
+    setMarketRaw(m);
+    setMarketTags(null);
+    if (m) setTimezone(MARKETS[m].timeZone);
+  };
+  const countTags = (t: TargetDraft) => t.hashtags.split(/[\s,]+/).filter(Boolean).length;
+  const localize = async () => {
+    if (!market) return;
+    setLocalizing(true);
+    try {
+      const tags = Array.from(new Set(targets.flatMap((t) => t.hashtags.split(/[\s,]+/).map((h) => h.replace(/^#+/, "")).filter(Boolean))));
+      const r = await api.post<{ caption: string; hashtags: string[] }>("/api/v1/posts/localize", { market, title, caption, hashtags: tags });
+      setCaption(r.caption);
+      setMarketTags(r.hashtags);
+      const line = r.hashtags.map((h) => `#${h}`).join(" ");
+      setTargets((ts) => ts.map((t) => ({ ...t, hashtags: line })));
+      toast.success(`Caption and ${r.hashtags.length} hashtags written for ${MARKETS[market].label}`);
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setLocalizing(false);
+    }
+  };
+
   const active = (connections ?? []).filter((c) => c.status === "active" || c.status === "error");
-  const toggle = (c: Connection) => setTargets((t) => (t.some((x) => x.connectionId === c.id) ? t.filter((x) => x.connectionId !== c.id) : [...t, defaultsFor(c)]));
+  const toggle = (c: Connection) => setTargets((t) => (t.some((x) => x.connectionId === c.id) ? t.filter((x) => x.connectionId !== c.id) : [...t, defaultsFor(c, market ? marketTags : null)]));
   const patch = (id: string, p: Partial<TargetDraft>) => setTargets((t) => t.map((x) => (x.connectionId === id ? { ...x, ...p } : x)));
 
   const localProblems = () => {
@@ -151,6 +181,11 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
         if (cap.length > CAPTION_LIMIT[t.platform]) p.push(`${PLATFORM_LABEL[t.platform]} caption${conn ? ` for ${displayName(conn)}` : ""} is over ${CAPTION_LIMIT[t.platform]} characters${conn?.settings?.posting?.captionFooter ? " (including its caption footer)" : ""}.`);
         if (conn && isPaused(conn.settings)) p.push(`${displayName(conn)}: publishing to this account is paused. Resume it in Settings → Connections, or remove it from this post.`);
         if (t.platform === "youtube" && (t.title || title).length > 100) p.push("YouTube titles are limited to 100 characters.");
+        if (market && conn) {
+          const acct = accountMarket(conn.settings);
+          if (acct && acct !== market) p.push(`${displayName(conn)} is registered in ${MARKETS[acct].label}; this post targets ${MARKETS[market].label}. Pick an account registered in ${MARKETS[market].label}.`);
+          if (countTags(t) > MARKET_MAX_HASHTAGS) p.push(`${displayName(conn)}: keep ${MARKET_MAX_HASHTAGS} hashtags or fewer for a ${MARKETS[market].label} post (now ${countTags(t)}). "Localize" writes them for you.`);
+        }
       }
       if (mode === "schedule") {
         const at = fromZonedTime(when, timezone);
@@ -174,6 +209,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
         mediaAssetId: mediaId,
         thumbnailAssetId: thumbId,
         timezone,
+        market,
         status: reviewStatus,
         targets: targets.map((t) => ({ connectionId: t.connectionId, title: t.platform === "youtube" ? t.title || title : null, caption: t.customCaption ? t.caption : caption, hashtags: t.hashtags.split(/[\s,]+/).map((h) => h.replace(/^#+/, "")).filter(Boolean), privacy: t.privacy, options: t.options, thumbnailAssetId: t.thumbnailAssetId })),
       };
@@ -210,8 +246,16 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
       {errors.length > 0 && <div role="alert" className="mb-4 rounded-md border border-danger/30 bg-danger/5 p-3 text-[13px] text-danger"><ul className="list-disc space-y-0.5 pl-4">{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       <Tabs value={tab} onValueChange={setTab} items={[{ value: "content", label: "Content" }, { value: "platforms", label: `Platforms${targets.length ? ` (${targets.length})` : ""}` }, { value: "preview", label: "Preview" }, { value: "timing", label: "Timing" }]}>
         <TabPanel value="content" className="space-y-4">
+          <MarketPicker value={market} onChange={setMarket} />
           <Field label="Title" htmlFor="c-title" hint="Used as the YouTube title unless you override it per platform."><Input id="c-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></Field>
           <Field label="Caption"><CaptionEditor value={caption} onChange={setCaption} limit={2200} /></Field>
+          {market && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-line-soft bg-ink-2 p-3 text-[13px]">
+              <Button size="sm" onClick={localize} loading={localizing} disabled={!caption.trim() && !title.trim()}><Languages /> Localize for {MARKETS[market].label}</Button>
+              <span className="text-xs text-muted">Rewrites the caption in {MARKETS[market].language} and sets 3–{MARKET_MAX_HASHTAGS} hashtags used in {MARKETS[market].label} on every account below. Check it before scheduling.</span>
+              {marketTags && <span className="w-full text-xs text-fg">{marketTags.map((h) => `#${h}`).join(" ")}</span>}
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Media"><MediaPicker value={mediaId} onChange={(id, a) => { setMediaId(id); setMedia(a ?? null); }} label="Choose video or image" /></Field>
             <Field label="Thumbnail / cover" hint="Optional. YouTube custom thumbnails need a verified account."><MediaPicker value={thumbId} onChange={(id) => setThumbId(id)} kind="image" label="Choose image" /></Field>
@@ -224,10 +268,17 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
             <EmptyState icon={PlugZap} title="No connected accounts" description="Connect YouTube, TikTok or Instagram to publish. Drafts can still be saved." action={<Link href="/settings?tab=connections"><Button>Connect an account</Button></Link>} />
           ) : (
             <>
+              {market && (
+                <p className="text-xs text-muted">
+                  {MARKETS[market].flag} Choose accounts registered in {MARKETS[market].label}: TikTok shows a video first in the country its account was registered in. Set each account&apos;s country in <Link href="/settings?tab=connections" className="text-violet underline">Settings → Connections → Account settings</Link>.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2">
                 {active.map((c) => {
                   const on = targets.some((t) => t.connectionId === c.id);
-                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{displayName(c)}{c.status !== "active" && <Badge tone="warning">check</Badge>}{isPaused(c.settings) && <Badge tone="warning">paused</Badge>}</button>;
+                  const acct = accountMarket(c.settings);
+                  const mismatch = !!market && !!acct && acct !== market;
+                  return <button key={c.id} onClick={() => toggle(c)} aria-pressed={on} className={cn("flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors", on ? "border-violet bg-violet/10" : "border-line hover:border-faint")}><PlatformMark platform={c.platform} />{displayName(c)}{acct && <span title={`Registered in ${MARKETS[acct].label}`} aria-label={`Registered in ${MARKETS[acct].label}`}>{MARKETS[acct].flag}</span>}{mismatch && <Badge tone="danger">other country</Badge>}{market && !acct && c.platform === "tiktok" && <Badge tone="warning">country not set</Badge>}{c.status !== "active" && <Badge tone="warning">check</Badge>}{isPaused(c.settings) && <Badge tone="warning">paused</Badge>}</button>;
                 })}
               </div>
               {targets.map((t) => {
@@ -238,7 +289,7 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
                     <div className="grid gap-3 sm:grid-cols-2">
                       {t.platform === "youtube" && <Field label="YouTube title" htmlFor={`yt-${t.connectionId}`} hint={`${(t.title || title).length}/100`}><Input id={`yt-${t.connectionId}`} value={t.title} placeholder={title} onChange={(e) => patch(t.connectionId, { title: e.target.value })} /></Field>}
                       <Field label="Privacy" htmlFor={`pv-${t.connectionId}`} hint={t.platform === "tiktok" ? "Unaudited TikTok apps can only post as 'Only me'." : undefined}><Select id={`pv-${t.connectionId}`} value={t.privacy} onChange={(e) => patch(t.connectionId, { privacy: e.target.value })}>{PRIVACY[t.platform].map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></Field>
-                      <Field label="Hashtags" htmlFor={`ht-${t.connectionId}`} className="sm:col-span-2"><Input id={`ht-${t.connectionId}`} value={t.hashtags} onChange={(e) => patch(t.connectionId, { hashtags: e.target.value })} placeholder="#tag #another" /></Field>
+                      <Field label="Hashtags" htmlFor={`ht-${t.connectionId}`} className="sm:col-span-2" hint={market ? `${countTags(t)}/${MARKET_MAX_HASHTAGS} for ${MARKETS[market].label}` : undefined}><Input id={`ht-${t.connectionId}`} value={t.hashtags} onChange={(e) => patch(t.connectionId, { hashtags: e.target.value })} placeholder="#tag #another" /></Field>
                       {t.platform === "youtube" && <Field label="Category" htmlFor={`cat-${t.connectionId}`}><Select id={`cat-${t.connectionId}`} value={String(t.options.categoryId ?? "22")} onChange={(e) => patch(t.connectionId, { options: { ...t.options, categoryId: e.target.value } })}>{YT_CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>}
                       {t.platform === "youtube" && <label className="flex items-center gap-2 self-end pb-2 text-[13px]"><Switch checked={!!t.options.madeForKids} onCheckedChange={(v) => patch(t.connectionId, { options: { ...t.options, madeForKids: v } })} label="Made for kids" />Made for kids</label>}
                       {t.platform === "tiktok" && (["disableComment", "disableDuet", "disableStitch", "isAiGenerated", "brandContent"] as const).map((k) => <label key={k} className="flex items-center gap-2 text-[13px]"><Switch checked={!!t.options[k]} onCheckedChange={(v) => patch(t.connectionId, { options: { ...t.options, [k]: v } })} label={k} />{{ disableComment: "Turn off comments", disableDuet: "Turn off Duet", disableStitch: "Turn off Stitch", isAiGenerated: "Label as AI-generated", brandContent: "Paid partnership (branded content)" }[k]}</label>)}
@@ -282,6 +333,18 @@ function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; pr
           <div className="grid gap-3 sm:grid-cols-3">
             {(["draft", "now", "schedule"] as const).map((m) => <button key={m} onClick={() => setMode(m)} aria-pressed={mode === m} className={cn("rounded-md border p-3 text-left", mode === m ? "border-violet bg-violet/10" : "border-line")}><p className="text-[13.5px] font-medium">{m === "draft" ? "Save as draft" : m === "now" ? "Publish now" : "Schedule"}</p><p className="mt-0.5 text-xs text-muted">{m === "draft" ? "Nothing is sent to platforms." : m === "now" ? "Queued immediately; the worker uploads it." : "Sent at an exact time in your timezone."}</p></button>)}
           </div>
+          {market && (
+            <BestTimes
+              market={market}
+              connectionIds={targets.map((t) => t.connectionId)}
+              onPick={(slot) => {
+                setMode("schedule");
+                setTimezone(MARKETS[market].timeZone);
+                setWhen(slot.local);
+              }}
+              selected={mode === "schedule" && timezone === MARKETS[market].timeZone ? when : null}
+            />
+          )}
           {mode === "schedule" && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Date and time" htmlFor="c-when"><Input id="c-when" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className="[color-scheme:dark]" /></Field>
@@ -375,3 +438,56 @@ function PostDetailDialog({ id, onClose, onEdit }: { id: string; onClose: () => 
     </Dialog>
   );
 }
+
+/** USA / France / no market. */
+function MarketPicker({ value, onChange }: { value: MarketId | null; onChange: (m: MarketId | null) => void }) {
+  const opts: { id: MarketId | null; label: string; flag: string }[] = [{ id: null, label: "Any", flag: "" }, ...MARKET_IDS.map((id) => ({ id, label: MARKETS[id].label, flag: MARKETS[id].flag }))];
+  return (
+    <div className="rounded-md border border-line-soft bg-ink-2 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="mr-1 flex items-center gap-1.5 text-[13px] font-medium"><Globe className="size-4 text-muted" aria-hidden /> Target market</span>
+        <div role="radiogroup" aria-label="Target market" className="flex flex-wrap gap-2">
+          {opts.map((o) => (
+            <button key={o.label} type="button" role="radio" aria-checked={value === o.id} onClick={() => onChange(o.id)} className={cn("rounded-md border px-3 py-1.5 text-[13px] transition-colors", value === o.id ? "border-violet bg-violet/10" : "border-line hover:border-faint")}>
+              {o.flag && <span className="mr-1.5" aria-hidden>{o.flag}</span>}{o.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-muted">
+        {value
+          ? `Posts to accounts registered in ${MARKETS[value].label}, at ${MARKETS[value].label}'s peak hours (${MARKETS[value].timeZone}), with a ${MARKETS[value].language} caption and up to ${MARKET_MAX_HASHTAGS} local hashtags. The same text template can't go to the same account twice within 3 days.`
+          : "Pick USA or France to aim this post at that country."}
+      </p>
+    </div>
+  );
+}
+
+/** The next peak times in the market, avoiding posts already scheduled on the chosen accounts. */
+function BestTimes({ market, connectionIds, onPick, selected }: { market: MarketId; connectionIds: string[]; onPick: (s: MarketSlot) => void; selected: string | null }) {
+  const qs = new URLSearchParams({ market, count: "6", ...(connectionIds.length ? { connections: connectionIds.join(",") } : {}) });
+  const q = useApiQuery<{ timeZone: string; source: string; slots: MarketSlot[] }>(["market-best-times", market, connectionIds.join(",")], `/api/v1/posts/best-times?${qs}`);
+  const m = MARKETS[market];
+  return (
+    <div className="rounded-md border border-line-soft bg-ink-2 p-3">
+      <p className="flex items-center gap-1.5 text-[13px] font-medium"><Clock className="size-4 text-muted" aria-hidden /> Best times in {m.flag} {m.label} <span className="text-xs font-normal text-muted">({m.timeZone})</span></p>
+      {q.isLoading ? (
+        <SkeletonRows rows={1} />
+      ) : q.error ? (
+        <ErrorState error={q.error} onRetry={() => q.refetch()} />
+      ) : (
+        <>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(q.data?.slots ?? []).map((s) => (
+              <button key={s.at} type="button" onClick={() => onPick(s)} aria-pressed={selected === s.local} className={cn("rounded-md border px-3 py-1.5 text-[13px] tabular-nums transition-colors", selected === s.local ? "border-violet bg-violet/10" : "border-line hover:border-faint")}>
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-muted">From {q.data?.source}. Times already taken on the chosen accounts are skipped. Your own TikTok analytics (Followers tab) beat any study once you have an audience there.</p>
+        </>
+      )}
+    </div>
+  );
+}
+

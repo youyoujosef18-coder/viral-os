@@ -65,6 +65,13 @@ function AccountSettingsForm({ connection, onClose }: { connection: Connection; 
         <section className="space-y-3 border-t border-line-soft pt-5">
           <h3 className="text-[13px] font-semibold">Posting</h3>
           <Toggle checked={!!posting.paused} onCheckedChange={(v) => setPosting({ paused: v })} label="Pause publishing to this account (queued posts stop with a message until you resume)" />
+          <Field label="Country the account was registered in" htmlFor="acct-market" hint="TikTok shows an account's videos first in the country it was created in (phone SIM and network at sign-up), whatever is set here. Set it to match, so USA or France posts only go to the right accounts.">
+            <Select id="acct-market" className="w-64" value={posting.market ?? ""} onChange={(e) => setPosting({ market: (e.target.value || undefined) as "us" | "fr" | undefined })}>
+              <option value="">Not set / other country</option>
+              <option value="us">🇺🇸 USA</option>
+              <option value="fr">🇫🇷 France</option>
+            </Select>
+          </Field>
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="Default visibility" htmlFor="acct-privacy" hint="Pre-selected when you add this account to a post.">
               <Select id="acct-privacy" value={posting.defaultPrivacy ?? ""} onChange={(e) => setPosting({ defaultPrivacy: e.target.value || undefined })}>

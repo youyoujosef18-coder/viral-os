@@ -18,6 +18,8 @@ export const accountSettingsSchema = z.object({
     .object({
       /** Hold publishing to this account: posts to it can't be queued and queued ones stop with a message. */
       paused: z.boolean().optional(),
+      /** The country the account was registered in on the platform (TikTok shows its videos there first). */
+      market: z.enum(["us", "fr"]).optional(),
       defaultPrivacy: z.string().max(40).optional(),
       defaultHashtags: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
       /** Appended to every caption posted to this account (e.g. links, a sign-off). */
@@ -54,6 +56,7 @@ export const accountSettingsSchema = z.object({
 
 export type AccountSettings = z.infer<typeof accountSettingsSchema>;
 
+export const accountMarket = (s: AccountSettings | null | undefined) => s?.posting?.market;
 export const isPaused = (s: AccountSettings | null | undefined) => s?.posting?.paused === true;
 export const autoSyncOn = (s: AccountSettings | null | undefined) => s?.analytics?.autoSync !== false;
 export const countedInTotals = (s: AccountSettings | null | undefined) => s?.analytics?.includeInOverview !== false;

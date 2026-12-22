@@ -1,4 +1,5 @@
-import { displayName, isPaused, withFooter, type AccountSettings } from "../account-settings";
+import { accountMarket, displayName, isPaused, withFooter, type AccountSettings } from "../account-settings";
+import { MARKETS, MARKET_IDS, MARKET_MAX_HASHTAGS, REPEAT_WINDOW_DAYS, templateKey, type MarketId } from "../markets";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { serviceDb, schema, withUser } from "../db/client";
@@ -66,6 +67,8 @@ export const postInputSchema = z.object({
   mediaAssetId: z.string().uuid().nullable().optional(),
   thumbnailAssetId: z.string().uuid().nullable().optional(),
   timezone: z.string().refine(isValidTimeZone, "Unknown timezone").default("UTC"),
+  /** Target market: the post goes to accounts registered in that country, at its peak hours. */
+  market: z.enum(MARKET_IDS).nullable().optional(),
   status: z.enum(["draft", "needs_review", "ready"]).default("draft"),
   targets: z.array(targetInputSchema).max(100).default([]),
 });
@@ -145,6 +148,64 @@ async function validateTargets(userId: string, input: PostInput): Promise<string
   });
 }
 
+/**
+ * A post aimed at a market (USA / France) only reaches that country from an account registered there,
+ * with a few local hashtags, and without the same text template posted again on the account days apart.
+ */
+async function marketProblems(
+  userId: string,
+  post: { id: string; title: string; baseCaption: string; market: MarketId },
+  targets: { connectionId: string | null; hashtags: string[]; caption: string }[],
+  conns: { id: string; accountName: string | null; accountHandle: string | null; settings: AccountSettings | null }[],
+  when: Date,
+): Promise<string[]> {
+  const m = MARKETS[post.market];
+  const problems: string[] = [];
+  for (const t of targets) {
+    const c = conns.find((x) => x.id === t.connectionId);
+    if (!c) continue;
+    const acct = accountMarket(c.settings);
+    if (acct && acct !== post.market) {
+      problems.push(`${displayName(c)} is registered in ${MARKETS[acct].label}, so TikTok shows its videos there first. Post to an account registered in ${m.label}, or change this post's market.`);
+    }
+    if (t.hashtags.length > MARKET_MAX_HASHTAGS) {
+      problems.push(`${displayName(c)}: ${t.hashtags.length} hashtags. For a ${m.label} post keep ${MARKET_MAX_HASHTAGS} or fewer, used in ${m.label} (Localize writes them).`);
+    }
+  }
+
+  // The same text template on the same account within a few days reads as mass-produced to TikTok.
+  const ids = targets.map((t) => t.connectionId).filter((x): x is string => !!x);
+  if (!ids.length) return problems;
+  const key = templateKey(post.title, post.baseCaption);
+  if (!key) return problems;
+  const windowMs = REPEAT_WINDOW_DAYS * 86_400_000;
+  const others = await withUser(userId, (tx) =>
+    tx
+      .select({ postId: schema.posts.id, title: schema.posts.title, caption: schema.posts.baseCaption, connectionId: schema.postTargets.connectionId, status: schema.postTargets.status, scheduledAt: schema.postTargets.scheduledAt, publishedAt: schema.postTargets.publishedAt })
+      .from(schema.postTargets)
+      .innerJoin(schema.posts, eq(schema.posts.id, schema.postTargets.postId))
+      .where(
+        and(
+          inArray(schema.postTargets.connectionId, ids),
+          sql`${schema.posts.id} <> ${post.id}`,
+          inArray(schema.postTargets.status, ["scheduled", "queued", "uploading", "processing", "published"]),
+          sql`coalesce(${schema.postTargets.publishedAt}, ${schema.postTargets.scheduledAt}, ${schema.postTargets.updatedAt}) between ${new Date(when.getTime() - windowMs).toISOString()}::timestamptz and ${new Date(when.getTime() + windowMs).toISOString()}::timestamptz`,
+        ),
+      ),
+  );
+  const flagged = new Set<string>();
+  for (const o of others) {
+    if (!o.connectionId || flagged.has(o.connectionId) || templateKey(o.title, o.caption) !== key) continue;
+    flagged.add(o.connectionId);
+    const c = conns.find((x) => x.id === o.connectionId);
+    const at = o.publishedAt ?? o.scheduledAt;
+    problems.push(
+      `${c ? displayName(c) : "This account"}: "${post.title}" repeats "${o.title}"${at ? ` (${o.status === "published" ? "posted" : "scheduled"} ${at.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}. Use a different video idea, or keep ${REPEAT_WINDOW_DAYS} days between them.`,
+    );
+  }
+  return problems;
+}
+
 // ------------------------------------------------------------------ CRUD
 
 export async function createPost(userId: string, raw: unknown) {
@@ -161,6 +222,7 @@ export async function createPost(userId: string, raw: unknown) {
         mediaAssetId: input.mediaAssetId ?? null,
         thumbnailAssetId: input.thumbnailAssetId ?? null,
         timezone: input.timezone,
+        market: input.market ?? null,
         status: input.status,
       })
       .returning();
@@ -216,6 +278,7 @@ export async function updatePost(userId: string, postId: string, raw: unknown) {
         mediaAssetId: input.mediaAssetId ?? null,
         thumbnailAssetId: input.thumbnailAssetId ?? null,
         timezone: input.timezone,
+        market: input.market ?? null,
         status: input.status,
         scheduledAt: null,
         updatedAt: new Date(),
@@ -235,7 +298,7 @@ export async function duplicatePost(userId: string, postId: string) {
     const targets = await tx.select().from(schema.postTargets).where(eq(schema.postTargets.postId, postId));
     const [copy] = await tx
       .insert(schema.posts)
-      .values({ userId, title: `${post.title} (copy)`, baseCaption: post.baseCaption, projectId: post.projectId, mediaAssetId: post.mediaAssetId, thumbnailAssetId: post.thumbnailAssetId, timezone: post.timezone, status: "draft", duplicatedFrom: post.id })
+      .values({ userId, title: `${post.title} (copy)`, baseCaption: post.baseCaption, projectId: post.projectId, mediaAssetId: post.mediaAssetId, thumbnailAssetId: post.thumbnailAssetId, timezone: post.timezone, market: post.market, status: "draft", duplicatedFrom: post.id })
       .returning();
     for (const t of targets) {
       await tx.insert(schema.postTargets).values({
@@ -283,6 +346,7 @@ export async function queuePost(userId: string, postId: string, opts: { schedule
     mediaAssetId: post.mediaAssetId,
     thumbnailAssetId: post.thumbnailAssetId,
     timezone: post.timezone,
+    market: post.market ?? null,
     status: "ready",
     targets: targets.map((t) => ({ connectionId: t.connectionId!, title: t.title, caption: t.caption, hashtags: t.hashtags, privacy: t.privacy, options: t.options, thumbnailAssetId: t.thumbnailAssetId })),
   };
@@ -291,6 +355,7 @@ export async function queuePost(userId: string, postId: string, opts: { schedule
   for (const c of conns.filter((c) => isPaused(c.settings))) {
     problems.push(`${displayName(c)}: publishing to this account is paused. Resume it in Settings → Connections → Account settings, or remove it from this post.`);
   }
+  if (post.market) problems.push(...(await marketProblems(userId, { ...post, market: post.market }, targets, conns, opts.scheduledAt ?? new Date())));
   if (problems.length) throw new ApiError(422, "Fix these issues before publishing.", "publish_validation", problems);
   const pending = targets.filter((t) => EDITABLE.includes(t.status) && t.status !== "cancelled");
   if (pending.length === 0) throw new ApiError(409, "Nothing to publish: every target is already queued, publishing or published.", "nothing_to_publish");
