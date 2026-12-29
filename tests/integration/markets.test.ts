@@ -22,9 +22,10 @@ async function setup(accountMarket?: "us" | "fr") {
   const conn = await createConnection(user.id, "tiktok");
   if (accountMarket) await serviceDb().update(schema.platformConnections).set({ settings: { posting: { market: accountMarket } } }).where(eq(schema.platformConnections.id, conn.id));
   const asset = await saveUpload(user.id, { name: "clip.mp4", type: "video/mp4", buffer: MP4 });
-  const make = (title: string, market: "us" | "fr" | null, hashtags = ["quiz", "culturegenerale"]) =>
-    createPost(user.id, { title, baseCaption: "Teste ta culture", mediaAssetId: asset.id, market, timezone: market ? MARKETS[market].timeZone : "UTC", targets: [{ connectionId: conn.id, caption: "", hashtags, privacy: "PUBLIC_TO_EVERYONE" }] });
-  return { user, conn, make };
+  const make = (title: string, market: "us" | "fr" | null, hashtags = ["quiz", "culturegenerale"], mediaAssetId = asset.id) =>
+    createPost(user.id, { title, baseCaption: "Teste ta culture", mediaAssetId, market, timezone: market ? MARKETS[market].timeZone : "UTC", targets: [{ connectionId: conn.id, caption: "", hashtags, privacy: "PUBLIC_TO_EVERYONE" }] });
+  const newVideo = async (tag: string) => (await saveUpload(user.id, { name: `${tag}.mp4`, type: "video/mp4", buffer: Buffer.concat([MP4, Buffer.from(tag)]) })).id;
+  return { user, conn, make, newVideo };
 }
 
 const inDays = (d: number) => new Date(Date.now() + d * 86_400_000);
@@ -79,10 +80,10 @@ describe("queueing a market post", () => {
   });
 
   it("blocks the same text template on the same account within 3 days, allows it after", async () => {
-    const { user, make } = await setup("fr");
+    const { user, make, newVideo } = await setup("fr");
     const first = await make("Infinity Ad 18 – Link in Bio 1", "fr");
     await queuePost(user.id, first.id, { scheduledAt: inDays(1) });
-    const second = await make("Infinity Ad 18 – Link in Bio 2", "fr");
+    const second = await make("Infinity Ad 18 – Link in Bio 2", "fr", undefined, await newVideo("ad18b"));
     await expect(queuePost(user.id, second.id, { scheduledAt: inDays(2) })).rejects.toMatchObject({ status: 422, details: [expect.stringMatching(/repeats "Infinity Ad 18 – Link in Bio 1".*3 days/)] });
     // A duplicated post counts too.
     const copy = await duplicatePost(user.id, first.id);
@@ -90,8 +91,22 @@ describe("queueing a market post", () => {
     await expect(queuePost(user.id, copy.id, { scheduledAt: inDays(1.5) })).rejects.toMatchObject({ status: 422 });
     // Four days later is fine, and so is a different video idea the same day.
     await expect(queuePost(user.id, second.id, { scheduledAt: inDays(5) })).resolves.toBeTruthy();
-    const other = await make("Quiz Révolution française", "fr");
+    const other = await make("Quiz Révolution française", "fr", undefined, await newVideo("revolution"));
     await expect(queuePost(user.id, other.id, { scheduledAt: inDays(1) })).resolves.toBeTruthy();
+  });
+
+  it("allows a numbered series with different captions, but not the same video again", async () => {
+    const { user, conn } = await setup("fr");
+    const mk = async (title: string, caption: string, mediaAssetId: string) =>
+      createPost(user.id, { title, baseCaption: caption, mediaAssetId, market: "fr", timezone: "Europe/Paris", targets: [{ connectionId: conn.id, caption: "", hashtags: ["quiz"], privacy: "PUBLIC_TO_EVERYONE" }] });
+    const v4 = await saveUpload(user.id, { name: "q4.mp4", type: "video/mp4", buffer: Buffer.concat([MP4, Buffer.from("4")]) });
+    const v5 = await saveUpload(user.id, { name: "q5.mp4", type: "video/mp4", buffer: Buffer.concat([MP4, Buffer.from("5")]) });
+    const ep4 = await mk("Quiz culture G #4", "Les capitales d'Europe", v4.id);
+    await queuePost(user.id, ep4.id, { scheduledAt: inDays(1) });
+    const ep5 = await mk("Quiz culture G #5", "Les rois de France", v5.id);
+    await expect(queuePost(user.id, ep5.id, { scheduledAt: inDays(1.5) })).resolves.toBeTruthy();
+    const reupload = await mk("Totally new title", "And a new caption", v4.id);
+    await expect(queuePost(user.id, reupload.id, { scheduledAt: inDays(2) })).rejects.toMatchObject({ status: 422, details: [expect.stringMatching(/repeats "Quiz culture G #4"/)] });
   });
 
   it("leaves posts without a market exactly as before", async () => {

@@ -4,7 +4,8 @@ import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
 import { schema, serviceDb, withUser } from "../db/client";
 import { generateStructured } from "../providers/ai";
 import { ApiError, notFound } from "../api/errors";
-import { PRIVACY_OPTIONS, displayName, withDefaultHashtags, type AccountSettings } from "../account-settings";
+import { PRIVACY_OPTIONS, accountMarket, displayName, withDefaultHashtags, type AccountSettings } from "../account-settings";
+import { MARKETS, MARKET_IDS, MARKET_MAX_HASHTAGS, maxSlotsPerDay, nextMarketSlots, type MarketId } from "../markets";
 import { createPost, queuePost } from "./publishing";
 import { notify } from "./notifications";
 import { logger } from "../logger";
@@ -79,6 +80,8 @@ export const bulkActionSchema = z.object({
   times: z.array(z.string().trim().regex(/^\d{1,2}:\d{2}$/)).max(24).nullable().optional(),
   hashtags: z.array(z.string().trim().max(100)).max(10).nullable().optional(),
   privacy: z.string().trim().max(40).nullable().optional(),
+  /** Target market: its accounts only, its peak times (or "times" in its time zone), captions in its language. */
+  market: z.enum(MARKET_IDS).nullable().optional(),
 });
 export type BulkAction = z.infer<typeof bulkActionSchema>;
 
@@ -126,11 +129,15 @@ export function buildBulk(
     const c = ctx.findAccount(ref);
     if (!c) throw new Error(`I couldn't find the account "${ref}"`);
     if (accounts.some((x) => x.id === c.id)) continue;
+    const mk = accountMarket(c.settings as AccountSettings);
+    if (a.market && mk && mk !== a.market) throw new Error(`${displayName(c)} is registered in ${MARKETS[mk].label}; a ${MARKETS[a.market].label} schedule needs accounts registered in ${MARKETS[a.market].label}`);
     const d = ctx.accountDefaults(c);
     const privacy = a.privacy && PRIVACY_OPTIONS[c.platform]?.some((o) => o.value === a.privacy) ? a.privacy : d.privacy;
     accounts.push({ id: c.id, platform: c.platform, name: displayName(c), privacy, options: d.options, settings: (c.settings as AccountSettings) ?? null });
   }
-  const extraTags = (a.hashtags ?? []).map((h) => h.replace(/^#+/, "")).filter(Boolean);
+  const market: MarketId | null = a.market ?? null;
+  const tagCap = market ? MARKET_MAX_HASHTAGS : 30;
+  const extraTags = (a.hashtags ?? []).map((h) => h.replace(/^#+/, "")).filter(Boolean).slice(0, tagCap);
   const byName = new Map(ctx.media.map((m) => [m.filename.toLowerCase(), m]));
   const byId = new Map(ctx.media.map((m) => [m.id, m]));
 
@@ -151,7 +158,7 @@ export function buildBulk(
         problems.push(`line ${r.line}: ${r.when} is in the past`);
         continue;
       }
-      items.push({ title: titleFrom(r.caption, media.filename), caption: r.caption, hashtags: [...r.hashtags, ...extraTags].slice(0, 30), mediaId: media.id, mediaName: media.filename, when: at.toISOString(), state: "written" });
+      items.push({ title: titleFrom(r.caption, media.filename), caption: r.caption, hashtags: [...new Set([...r.hashtags, ...extraTags])].slice(0, tagCap), mediaId: media.id, mediaName: media.filename, when: at.toISOString(), state: "written" });
     }
     if (problems.length) throw new Error(`fix these lines and send the list again: ${problems.slice(0, 8).join("; ")}${problems.length > 8 ? `; and ${problems.length - 8} more` : ""}`);
   } else {
@@ -175,9 +182,19 @@ export function buildBulk(
     if (count > pool.length && !a.repeatMedia) {
       throw new Error(`you asked for ${count} posts but picked ${pool.length} file${pool.length === 1 ? "" : "s"}; pick more files, lower the number, or say that repeating files is OK`);
     }
-    const times = a.times?.length ? a.times : ["18:00"];
-    const start = a.start || formatInTimeZone(now, ctx.tz, "yyyy-MM-dd");
-    const slots = slotTimes(start, times, count, ctx.tz, now);
+    let slots: Date[];
+    if (market && !a.times?.length) {
+      // That country's peak times, from the start day (in its own time zone).
+      const mtz = MARKETS[market].timeZone;
+      const startAt = a.start && /^\d{4}-\d{2}-\d{2}/.test(a.start) ? fromZonedTime(`${a.start.slice(0, 10)}T00:00:00`, mtz) : now;
+      const from = startAt.getTime() > now.getTime() ? startAt : now;
+      slots = nextMarketSlots(market, from, count, [], 3660).map((s) => new Date(s.at));
+    } else {
+      const times = a.times?.length ? a.times : ["18:00"];
+      const slotTz = market ? MARKETS[market].timeZone : ctx.tz;
+      const start = a.start || formatInTimeZone(now, slotTz, "yyyy-MM-dd");
+      slots = slotTimes(start, times, count, slotTz, now);
+    }
     if (slots.length < count) throw new Error("I couldn't fit that many posts in the schedule");
     items = slots.map((at, i) => {
       const m = pool[i % pool.length];
@@ -198,8 +215,9 @@ export function buildBulk(
     if (busiest > cap) throw new Error(`${busiest} posts on one day is more than VIRAL OS allows for ${acc.platform} (${cap} a day per account, to stay under the platform's own limits); spread them over more days`);
   }
   if (accounts.some((x) => x.platform === "youtube") && busiest > 100) throw new Error("YouTube allows about 100 uploads a day for the whole app; spread them over more days");
+  if (market && !a.times?.length && busiest > maxSlotsPerDay(market)) throw new Error("too many posts per day for that country's peak times");
   items.sort((x, y) => x.when.localeCompare(y.when));
-  return { accounts, items };
+  return { accounts, items, market };
 }
 
 function titleFrom(caption: string, filename: string) {
@@ -209,10 +227,10 @@ function titleFrom(caption: string, filename: string) {
 
 // ------------------------------------------------------------------ jobs
 
-export async function createJob(userId: string, input: { source: "pasted" | "write"; brief: string | null; tz: string; accounts: BulkAccount[]; items: BulkItem[] }) {
+export async function createJob(userId: string, input: { source: "pasted" | "write"; brief: string | null; tz: string; accounts: BulkAccount[]; items: BulkItem[]; market?: MarketId | null }) {
   const [job] = await serviceDb()
     .insert(schema.publisherJobs)
-    .values({ userId, source: input.source, brief: input.brief, timezone: input.tz, accounts: input.accounts, items: input.items, total: input.items.length, written: input.items.filter((i) => i.state !== "new").length })
+    .values({ userId, source: input.source, brief: input.brief, timezone: input.tz, market: input.market ?? null, accounts: input.accounts, items: input.items, total: input.items.length, written: input.items.filter((i) => i.state !== "new").length })
     .returning();
   return job;
 }
@@ -238,6 +256,7 @@ export function publicJob(j: typeof schema.publisherJobs.$inferSelect) {
     preview: items.slice(0, 5).map(({ title, caption, hashtags, mediaName, when }) => ({ title, caption, hashtags, mediaName, when })),
     failures: items.filter((i) => i.state === "failed").slice(0, 20).map(({ mediaName, when, error }) => ({ mediaName, when, error })),
     timezone: j.timezone,
+    market: (j.market as MarketId | null) ?? null,
   };
 }
 
@@ -288,8 +307,12 @@ export async function stepJob(userId: string, id: string) {
       const todo = items.map((it, i) => ({ it, i })).filter(({ it }) => it.state === "new").slice(0, WRITE_BATCH);
       if (todo.length) {
         const platforms = [...new Set(accounts.map((a) => a.platform))].join(", ");
+        const mk = (j.market as MarketId | null) ?? null;
+        const marketRule = mk
+          ? ` The posts are for an audience in ${MARKETS[mk].label}: write every title and caption in ${MARKETS[mk].language}, the way a creator from ${MARKETS[mk].label} would, and give 3 to ${MARKET_MAX_HASHTAGS} hashtags people in ${MARKETS[mk].label} use (no generic reach tags like #fyp, #viral or #pourtoi, no shopping tags unless the video sells a product). Titles must differ by more than a number.`
+          : " Give 3 to 8 relevant hashtags without the # sign.";
         const { data } = await generateStructured(captionBatchSchema, {
-          system: `You write social media captions for a creator's scheduled posts on ${platforms}. Every post gets its own title, caption and hashtags: never repeat a caption. Keep captions under 2,000 characters, titles under 90, and give 3 to 8 relevant hashtags without the # sign. Use only facts given in the brief or the file name; don't invent numbers or claims.`,
+          system: `You write social media captions for a creator's scheduled posts on ${platforms}. Every post gets its own title, caption and hashtags: never repeat a caption. Keep captions under 2,000 characters and titles under 90, hashtags without the # sign. Use only facts given in the brief or the file name; don't invent numbers or claims.${marketRule}`,
           prompt: `Brief from the creator:\n${j.brief || "Write engaging, honest captions that fit each video."}\n\nWrite one entry for each of these posts (n is the post number; the file name hints at the video's content):\n${todo.map(({ it, i }) => `n=${i + 1} | file: ${it.mediaName} | posting ${fmtLocal(new Date(it.when), j.timezone)}`).join("\n")}`,
           maxTokens: 4000,
           temperature: 0.8,
@@ -300,7 +323,7 @@ export async function stepJob(userId: string, id: string) {
           if (!it || it.state !== "new" || !todo.some((t) => t.i === p.n - 1)) continue;
           it.title = p.title.slice(0, 200);
           it.caption = p.caption;
-          it.hashtags = [...p.hashtags.map((h) => h.replace(/^#+/, "")).filter(Boolean), ...it.hashtags].slice(0, 30);
+          it.hashtags = [...new Set([...p.hashtags.map((h) => h.replace(/^#+/, "")).filter(Boolean), ...it.hashtags])].slice(0, mk ? MARKET_MAX_HASHTAGS : 30);
           it.state = "written";
         }
       }
@@ -311,13 +334,16 @@ export async function stepJob(userId: string, id: string) {
         try {
           const at = new Date(it.when);
           if (at.getTime() < Date.now() - 60_000) throw new Error(`${fmtLocal(at, j.timezone)} has passed`);
+          const mk = (j.market as MarketId | null) ?? null;
           const post = await createPost(userId, {
             title: it.title || it.mediaName,
             baseCaption: it.caption,
             mediaAssetId: it.mediaId,
-            timezone: j.timezone,
+            timezone: mk ? MARKETS[mk].timeZone : j.timezone,
+            market: mk,
             status: "ready",
-            targets: accounts.map((acc) => ({ connectionId: acc.id, caption: "", hashtags: withDefaultHashtags(it.hashtags.map((h) => `#${h}`), acc.settings), privacy: acc.privacy, options: acc.options })),
+            // A market post keeps its few local hashtags; the account's generic defaults would push it past the limit.
+            targets: accounts.map((acc) => ({ connectionId: acc.id, caption: "", hashtags: mk ? it.hashtags.slice(0, MARKET_MAX_HASHTAGS).map((h) => `#${h}`) : withDefaultHashtags(it.hashtags.map((h) => `#${h}`), acc.settings), privacy: acc.privacy, options: acc.options })),
           });
           it.postId = post.id;
           await queuePost(userId, post.id, { scheduledAt: at });

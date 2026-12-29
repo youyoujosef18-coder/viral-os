@@ -4,7 +4,8 @@ import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
 import { schema, serviceDb, withUser } from "../db/client";
 import { generatePlain, generateStructured } from "../providers/ai";
 import { ApiError, badRequest, notFound } from "../api/errors";
-import { PRIVACY_OPTIONS, displayName, isPaused, withDefaultHashtags, type AccountSettings } from "../account-settings";
+import { PRIVACY_OPTIONS, accountMarket, displayName, isPaused, withDefaultHashtags, type AccountSettings } from "../account-settings";
+import { MARKETS, MARKET_IDS, MARKET_MAX_HASHTAGS, nextMarketSlots, type MarketId } from "../markets";
 import { cancelPost, createPost, queuePost } from "./publishing";
 import { hireTeam } from "./team";
 import { allMedia, attachJob, buildBulk, bulkActionSchema, createJob, DAILY_CAP, getJob, MAX_BULK_POSTS, parsePastedRows, publicJob, setJobStatus, startJob, summarizePasted } from "./publisher-bulk";
@@ -34,6 +35,7 @@ const aiActionSchema = z.discriminatedUnion("type", [
     accountIds: z.array(looseString).min(1).max(20),
     when: looseString.min(1).max(40),
     privacy: looseString.max(40).nullable().optional(),
+    market: z.enum(MARKET_IDS).nullable().optional(),
   }),
   z.object({
     type: z.literal("save_draft"),
@@ -43,6 +45,7 @@ const aiActionSchema = z.discriminatedUnion("type", [
     mediaId: looseString.nullable().optional(),
     accountIds: z.array(looseString).max(20).default([]),
     privacy: looseString.max(40).nullable().optional(),
+    market: z.enum(MARKET_IDS).nullable().optional(),
   }),
   z.object({ type: z.literal("reschedule_post"), postId: looseString.min(1), when: looseString.min(1).max(40) }),
   z.object({ type: z.literal("cancel_post"), postId: looseString.min(1) }),
@@ -53,21 +56,21 @@ const aiTurnSchema = z.object({ reply: looseString.min(1).max(4000), actions: z.
 const SHAPE = `{
   "reply": "Short answer to the user (what you plan to do, or the question you need answered)",
   "actions": [
-    { "type": "schedule_post", "title": "…", "caption": "…", "hashtags": ["tag"], "mediaId": "<media id>", "accountIds": ["<account id>"], "when": "YYYY-MM-DDTHH:mm or now", "privacy": null },
-    { "type": "save_draft", "title": "…", "caption": "…", "hashtags": [], "mediaId": "<media id or null>", "accountIds": [], "privacy": null },
+    { "type": "schedule_post", "title": "…", "caption": "…", "hashtags": ["tag"], "mediaId": "<media id>", "accountIds": ["<account id>"], "when": "YYYY-MM-DDTHH:mm, now, or best", "privacy": null, "market": null },
+    { "type": "save_draft", "title": "…", "caption": "…", "hashtags": [], "mediaId": "<media id or null>", "accountIds": [], "privacy": null, "market": null },
     { "type": "reschedule_post", "postId": "<post id>", "when": "YYYY-MM-DDTHH:mm or now" },
     { "type": "cancel_post", "postId": "<post id>" },
-    { "type": "bulk_schedule", "accountIds": ["<account id>"], "source": "write or pasted", "brief": "how to write the captions (only for write)", "count": 30, "media": { "folder": "<folder>", "newest": null, "all": null, "ids": null }, "repeatMedia": false, "start": "YYYY-MM-DD", "times": ["09:00", "18:00"], "hashtags": [], "privacy": null }
+    { "type": "bulk_schedule", "accountIds": ["<account id>"], "source": "write or pasted", "brief": "how to write the captions (only for write)", "count": 30, "media": { "folder": "<folder>", "newest": null, "all": null, "ids": null }, "repeatMedia": false, "start": "YYYY-MM-DD", "times": ["09:00", "18:00"], "hashtags": [], "privacy": null, "market": null }
   ]
 }`;
 
 /** A checked action, with names resolved for display. Stored with the assistant's message. */
-export type PlanAccount = { id: string; platform: string; name: string; privacy: string };
+export type PlanAccount = { id: string; platform: string; name: string; privacy: string; market?: MarketId | null };
 export type PlanAction =
-  | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string }
+  | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string; market?: MarketId | null }
   | { type: "reschedule_post"; postId: string; postTitle: string; when: string | null; whenLabel: string }
   | { type: "cancel_post"; postId: string; postTitle: string }
-  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: { id: string; platform: string; name: string; privacy: string }[]; firstLabel: string; lastLabel: string; brief: string | null };
+  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: PlanAccount[]; firstLabel: string; lastLabel: string; brief: string | null; market?: MarketId | null };
 export type ActionResult = { ok: boolean; message: string; postId?: string };
 
 // ------------------------------------------------------------------ context
@@ -123,7 +126,8 @@ function contextText(ws: Workspace, tz: string, now = new Date()) {
       ? `Connected accounts:\n${ws.conns
           .map((c) => {
             const d = accountDefaults(c);
-            return `- id=${c.id} | ${c.platform} "${displayName(c)}"${c.accountHandle ? ` (${c.accountHandle})` : ""} | default privacy ${d.privacy} | privacy options: ${(PRIVACY_OPTIONS[c.platform] ?? []).map((o) => o.value).join(", ")}${isPaused(c.settings as AccountSettings) ? " | PAUSED (can't publish)" : ""}`;
+            const mk = accountMarket(c.settings as AccountSettings);
+            return `- id=${c.id} | ${c.platform} "${displayName(c)}"${c.accountHandle ? ` (${c.accountHandle})` : ""} | ${mk ? `registered in ${MARKETS[mk].label}` : "registered country not set"} | default privacy ${d.privacy} | privacy options: ${(PRIVACY_OPTIONS[c.platform] ?? []).map((o) => o.value).join(", ")}${isPaused(c.settings as AccountSettings) ? " | PAUSED (can't publish)" : ""}`;
           })
           .join("\n")}`
       : "Connected accounts: none. Tell the user to connect accounts in Settings → Connections.",
@@ -164,6 +168,10 @@ Rules:
   - source "write" when you should write a different caption and hashtags for every post: put the user's instructions for the captions in "brief", pick the files with "media" (a folder, the newest N, all, or ids), the number of posts in "count", the first day in "start" and the daily posting times in "times".
   - Daily caps per account: TikTok ${DAILY_CAP.tiktok}, YouTube ${DAILY_CAP.youtube}, Instagram ${DAILY_CAP.instagram}. Use fewer daily times if needed and say so.
   - Set "repeatMedia" true only if the user said the same file may be posted more than once.
+- Target markets (USA = "us", France = "fr"): set "market" when the user aims posts at the USA or France (an American/US or French audience, "for France", "en France"…), otherwise null.
+  - TikTok shows a video first in the country its account was registered in, so use only accounts registered in that country. If none is, say so and ask the user to set each account's country in Settings → Connections → Account settings (or to confirm an account whose country isn't set).
+  - Write the title and caption in English (US) for "us" and in French for "fr", for people in that country, and give 3 to ${MARKET_MAX_HASHTAGS} hashtags used there: no generic reach tags (#fyp, #viral, #pourtoi) or shopping tags unless the video sells a product.
+  - "when" may be "best": the next peak posting time in that country. Prefer it when the user gives no time. For bulk_schedule with a market, leave "times" empty to use that country's peak times, or give times in that country's own time zone.
 - You only propose. The user approves the plan before anything is scheduled, so say "I'll…" and summarize the plan in one or two sentences.`;
 
 // ------------------------------------------------------------------ checking a plan
@@ -197,6 +205,9 @@ function findAccount(ws: Workspace, ref: string) {
 export function checkPlan(raw: z.infer<typeof aiActionSchema>[], ws: Workspace, tz: string, now = new Date()) {
   const actions: PlanAction[] = [];
   const notes: string[] = [];
+  // Times already taken (scheduled posts, and "best" slots picked earlier in this plan), per account.
+  const taken = new Map<string, Date[]>();
+  for (const p of ws.posts) for (const t of p.targets) if (t.connectionId && t.scheduledAt && ["scheduled", "queued"].includes(t.status)) taken.set(t.connectionId, [...(taken.get(t.connectionId) ?? []), t.scheduledAt]);
   for (const a of raw) {
     if (a.type === "bulk_schedule") continue; // planned separately (needs the whole media library)
     try {
@@ -210,20 +221,38 @@ export function checkPlan(raw: z.infer<typeof aiActionSchema>[], ws: Workspace, 
           if (!c) throw new Error(`I couldn't find the account "${ref}"`);
           if (accounts.some((x) => x.id === c.id)) continue;
           const privacy = a.privacy && PRIVACY_OPTIONS[c.platform]?.some((o) => o.value === a.privacy) ? a.privacy : accountDefaults(c).privacy;
-          accounts.push({ id: c.id, platform: c.platform, name: displayName(c), privacy });
+          const mk = accountMarket(c.settings as AccountSettings) ?? null;
+          if (a.market && mk && mk !== a.market) throw new Error(`${displayName(c)} is registered in ${MARKETS[mk].label}, so it can't carry "${a.title}" for ${MARKETS[a.market].label}`);
+          accounts.push({ id: c.id, platform: c.platform, name: displayName(c), privacy, market: mk });
         }
         if (a.type === "schedule_post" && !accounts.length) throw new Error(`"${a.title}" has no account to post to`);
-        const when = a.type === "schedule_post" ? resolveWhen(a.when, tz, now) : { at: null, label: "Draft" };
+        let when: { at: Date | null; label: string };
+        if (a.type !== "schedule_post") when = { at: null, label: "Draft" };
+        else if (/^(best|auto)$/i.test(a.when.trim())) {
+          if (!a.market) throw new Error(`for "${a.title}" say which country (USA or France) to pick the best time for, or give a time`);
+          const busy = accounts.flatMap((x) => taken.get(x.id) ?? []);
+          const [slot] = nextMarketSlots(a.market, now, 1, busy);
+          if (!slot) throw new Error(`I couldn't find a free peak time in ${MARKETS[a.market].label} for "${a.title}"`);
+          when = { at: new Date(slot.at), label: fmtLocal(new Date(slot.at), tz) };
+        } else when = resolveWhen(a.when, tz, now);
+        if (when.at) for (const x of accounts) taken.set(x.id, [...(taken.get(x.id) ?? []), when.at]);
+        let hashtags = a.hashtags.map((h) => h.replace(/^#+/, "").trim()).filter(Boolean);
+        if (a.market && hashtags.length > MARKET_MAX_HASHTAGS) {
+          notes.push(`kept the first ${MARKET_MAX_HASHTAGS} hashtags of "${a.title}" (the most for a ${MARKETS[a.market].label} post)`);
+          hashtags = hashtags.slice(0, MARKET_MAX_HASHTAGS);
+        }
+        const marketTime = a.market && when.at ? ` (${formatInTimeZone(when.at, MARKETS[a.market].timeZone, "HH:mm")} in ${MARKETS[a.market].label})` : "";
         actions.push({
           type: a.type,
           title: a.title.slice(0, 200),
           caption: a.caption,
-          hashtags: a.hashtags.map((h) => h.replace(/^#+/, "").trim()).filter(Boolean),
+          hashtags,
           mediaId: media?.id ?? null,
           mediaName: media?.filename ?? null,
           accounts,
           when: when.at ? when.at.toISOString() : null,
-          whenLabel: when.label,
+          whenLabel: when.label + marketTime,
+          market: a.market ?? null,
         });
       } else {
         const post = ws.posts.find((p) => p.id === a.postId);
@@ -311,17 +340,18 @@ export async function chat(userId: string, raw: unknown) {
       try {
         const media = await allMedia(userId);
         const built = buildBulk(bulk, { conns: ws.conns, media, pasted, tz, accountDefaults, findAccount: (ref) => findAccount(ws, ref) });
-        const job = await createJob(userId, { source: bulk.source, brief: bulk.brief ?? null, tz, accounts: built.accounts, items: built.items });
+        const job = await createJob(userId, { source: bulk.source, brief: bulk.brief ?? null, tz, accounts: built.accounts, items: built.items, market: built.market });
         pendingJobId = job.id;
         plan.push({
           type: "bulk_schedule",
           jobId: job.id,
           source: bulk.source,
           count: built.items.length,
-          accounts: built.accounts.map(({ id, platform, name, privacy }) => ({ id, platform, name, privacy })),
+          accounts: built.accounts.map(({ id, platform, name, privacy, settings }) => ({ id, platform, name, privacy, market: accountMarket(settings) ?? null })),
           firstLabel: fmtLocal(new Date(built.items[0].when), tz),
           lastLabel: fmtLocal(new Date(built.items[built.items.length - 1].when), tz),
           brief: bulk.brief ?? null,
+          market: built.market,
         });
       } catch (err) {
         checked.notes.push((err as Error).message);
@@ -404,12 +434,14 @@ async function runAction(userId: string, a: PlanAction, ws: Workspace, tz: strin
     return {
       connectionId: c.id,
       caption: "",
-      hashtags: withDefaultHashtags(a.hashtags.map((h) => `#${h}`), c.settings as AccountSettings),
+      // A market post keeps its few local hashtags; the account's generic defaults would push it past the limit.
+      hashtags: a.market ? a.hashtags.map((h) => `#${h}`) : withDefaultHashtags(a.hashtags.map((h) => `#${h}`), c.settings as AccountSettings),
       privacy: acc.privacy,
       options: d.options,
     };
   });
-  const post = await createPost(userId, { title: a.title, baseCaption: a.caption, mediaAssetId: a.mediaId, timezone: tz, status: a.type === "save_draft" ? "draft" : "ready", targets });
+  const market = a.market ?? null;
+  const post = await createPost(userId, { title: a.title, baseCaption: a.caption, mediaAssetId: a.mediaId, timezone: market ? MARKETS[market].timeZone : tz, market, status: a.type === "save_draft" ? "draft" : "ready", targets });
   if (a.type === "save_draft") return { ok: true, message: `Saved "${a.title}" as a draft.`, postId: post.id };
   const at = a.when ? new Date(a.when) : null;
   if (at && at.getTime() < Date.now() - 60_000) {

@@ -10,13 +10,15 @@ import { Button, ConfirmDialog, ErrorState, Panel, SkeletonRows, Textarea } from
 import { PlatformMark } from "@/components/ui/domain";
 import { PRIVACY_OPTIONS } from "@/lib/account-settings";
 import { cn, fmtRelative } from "@/lib/client/utils";
+import { MarketFlag } from "@/components/ui/market-flag";
+import { MARKETS, type MarketId } from "@/lib/markets";
 
-type PlanAccount = { id: string; platform: string; name: string; privacy: string };
+type PlanAccount = { id: string; platform: string; name: string; privacy: string; market?: MarketId | null };
 type PlanAction =
-  | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string }
+  | { type: "schedule_post" | "save_draft"; title: string; caption: string; hashtags: string[]; mediaId: string | null; mediaName: string | null; accounts: PlanAccount[]; when: string | null; whenLabel: string; market?: MarketId | null }
   | { type: "reschedule_post"; postId: string; postTitle: string; when: string | null; whenLabel: string }
   | { type: "cancel_post"; postId: string; postTitle: string }
-  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: PlanAccount[]; firstLabel: string; lastLabel: string; brief: string | null };
+  | { type: "bulk_schedule"; jobId: string; source: "pasted" | "write"; count: number; accounts: PlanAccount[]; firstLabel: string; lastLabel: string; brief: string | null; market?: MarketId | null };
 type Job = {
   id: string;
   status: "proposed" | "writing" | "scheduling" | "done" | "failed" | "cancelled" | "dismissed";
@@ -29,6 +31,7 @@ type Job = {
   preview: { title: string; caption: string; hashtags: string[]; mediaName: string; when: string }[];
   failures: { mediaName: string; when: string; error?: string }[];
   timezone: string;
+  market: MarketId | null;
 };
 type ActionResult = { ok: boolean; message: string; postId?: string };
 type Message = { id: string; role: "user" | "assistant"; content: string; plan: PlanAction[] | null; planStatus: "proposed" | "done" | "dismissed" | "partial" | null; result: ActionResult[] | null; provider: string | null; createdAt: string };
@@ -37,6 +40,7 @@ type ChatData = { agent: { id: string; name: string; enabled: boolean }; message
 const EXAMPLES = [
   "Schedule my newest video on TikTok tomorrow at 18:00",
   "Schedule my 30 newest videos on TikTok, 2 a day from tomorrow at 09:00 and 18:00, with a different caption and hashtags for each",
+  "Schedule my 10 newest videos for France on TikTok at the best French times, with French captions",
   "Post my latest video to YouTube as unlisted now",
   "What's scheduled this week?",
   "Move my next scheduled post to Friday at 9:00",
@@ -238,14 +242,13 @@ function PlanCard({ m, onApprove, onDismiss, approving, onOpenPost }: { m: Messa
                   {a.type === "schedule_post" || a.type === "save_draft" ? (
                     <>
                       <p className="font-medium">
-                        {a.type === "save_draft" ? "Save draft" : a.when ? "Schedule" : "Publish now"}: {a.title}
+                        {a.market && <MarketFlag market={a.market} className="mr-1.5 h-3 w-[18px]" />}
+                        {a.type === "save_draft" ? "Save draft" : a.when ? "Schedule" : "Publish now"}{a.market ? ` for ${MARKETS[a.market].label}` : ""}: {a.title}
                         {a.type === "schedule_post" && a.when && <span className="font-normal text-muted"> · {a.whenLabel}</span>}
                       </p>
                       <div className="mt-1 flex flex-wrap gap-1.5">
                         {a.accounts.map((acc) => (
-                          <span key={acc.id} className="inline-flex items-center gap-1 rounded border border-line-soft px-1.5 py-0.5 text-xs">
-                            <PlatformMark platform={acc.platform} /> {acc.name} <span className="text-faint">({privacyLabel(acc.platform, acc.privacy)})</span>
-                          </span>
+                          <AccountChip key={acc.id} acc={acc} market={a.market ?? null} />
                         ))}
                       </div>
                       {a.mediaName && (
@@ -296,20 +299,31 @@ function PlanCard({ m, onApprove, onDismiss, approving, onOpenPost }: { m: Messa
   );
 }
 
+/** An account in a plan: its country, and a warning when a market post goes to one whose country isn't set. */
+function AccountChip({ acc, market }: { acc: PlanAccount; market: MarketId | null }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded border border-line-soft px-1.5 py-0.5 text-xs">
+      <PlatformMark platform={acc.platform} /> {acc.name}
+      {acc.market && <MarketFlag market={acc.market} className="h-2.5 w-[15px]" />}
+      <span className="text-faint">({privacyLabel(acc.platform, acc.privacy)})</span>
+      {market && !acc.market && <span className="text-warning" title={`Set this account's country in Settings → Connections → Account settings`}>· country not set</span>}
+    </span>
+  );
+}
+
 function BulkSummary({ a }: { a: Extract<PlanAction, { type: "bulk_schedule" }> }) {
   return (
     <div>
       <p className="font-medium">
-        Bulk schedule: {a.count} posts, {a.source === "write" ? "each with its own caption and hashtags written by me" : "captions and hashtags from your list"}
+        {a.market && <MarketFlag market={a.market} className="mr-1.5 h-3 w-[18px]" />}
+        Bulk schedule{a.market ? ` for ${MARKETS[a.market].label}` : ""}: {a.count} posts, {a.source === "write" ? `each with its own caption and hashtags written by me${a.market ? ` in ${MARKETS[a.market].language}` : ""}` : "captions and hashtags from your list"}
       </p>
       <p className="mt-0.5 text-xs text-muted">
         {a.firstLabel} → {a.lastLabel}
       </p>
       <div className="mt-1 flex flex-wrap gap-1.5">
         {a.accounts.map((acc) => (
-          <span key={acc.id} className="inline-flex items-center gap-1 rounded border border-line-soft px-1.5 py-0.5 text-xs">
-            <PlatformMark platform={acc.platform} /> {acc.name} <span className="text-faint">({privacyLabel(acc.platform, acc.privacy)})</span>
-          </span>
+          <AccountChip key={acc.id} acc={acc} market={a.market ?? null} />
         ))}
       </div>
       {a.brief && <p className="mt-1 text-xs text-muted">Caption brief: {a.brief}</p>}

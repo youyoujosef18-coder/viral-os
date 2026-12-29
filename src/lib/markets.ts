@@ -62,13 +62,13 @@ export type MarketSlot = { at: string; local: string; label: string };
 
 /**
  * The next `count` peak slots for a market after `from`, skipping times within 90 minutes of `taken`
- * (posts already scheduled on the chosen accounts).
+ * (posts already scheduled on the chosen accounts). `maxDays` bounds the search (longer for bulk plans).
  */
-export function nextMarketSlots(marketId: MarketId, from: Date, count = 6, taken: Date[] = []): MarketSlot[] {
+export function nextMarketSlots(marketId: MarketId, from: Date, count = 6, taken: Date[] = [], maxDays = 21): MarketSlot[] {
   const m = MARKETS[marketId];
   const out: MarketSlot[] = [];
   const earliest = from.getTime() + 10 * 60_000;
-  for (let day = 0; day < 21 && out.length < count; day++) {
+  for (let day = 0; day < maxDays && out.length < count; day++) {
     const d = new Date(from.getTime() + day * 86_400_000);
     const date = formatInTimeZone(d, m.timeZone, "yyyy-MM-dd");
     // ISO weekday of that calendar date in the market (noon avoids DST edges).
@@ -84,6 +84,9 @@ export function nextMarketSlots(marketId: MarketId, from: Date, count = 6, taken
   }
   return out;
 }
+
+/** Peak slots per day in a market (the most a bulk plan can place on one day by default). */
+export const maxSlotsPerDay = (marketId: MarketId) => Math.max(...Object.values(MARKETS[marketId].slots).map((s) => s.length));
 
 /**
  * The text "template" a post is made from: its title (or caption) without numbers, punctuation, accents

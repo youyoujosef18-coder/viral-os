@@ -140,6 +140,8 @@ export const publisherJobs = pgTable(
     source: text("source").$type<"pasted" | "write">().notNull(),
     brief: text("brief"),
     timezone: text("timezone").notNull().default("UTC"),
+    /** Target market (us / fr): captions in its language, its peak times, accounts registered there. */
+    market: text("market").$type<"us" | "fr">(),
     accounts: jsonb("accounts").$type<unknown[]>().notNull(),
     items: jsonb("items").$type<unknown[]>().notNull(),
     total: integer("total").notNull(),

@@ -154,7 +154,7 @@ async function validateTargets(userId: string, input: PostInput): Promise<string
  */
 async function marketProblems(
   userId: string,
-  post: { id: string; title: string; baseCaption: string; market: MarketId },
+  post: { id: string; title: string; baseCaption: string; mediaAssetId: string | null; market: MarketId },
   targets: { connectionId: string | null; hashtags: string[]; caption: string }[],
   conns: { id: string; accountName: string | null; accountHandle: string | null; settings: AccountSettings | null }[],
   when: Date,
@@ -173,15 +173,16 @@ async function marketProblems(
     }
   }
 
-  // The same text template on the same account within a few days reads as mass-produced to TikTok.
+  // The same video, or the same title and caption (numbers aside), on the same account within a few days
+  // reads as mass-produced to TikTok. A numbered series with different captions ("Quiz #4", "Quiz #5") is fine.
   const ids = targets.map((t) => t.connectionId).filter((x): x is string => !!x);
   if (!ids.length) return problems;
-  const key = templateKey(post.title, post.baseCaption);
-  if (!key) return problems;
+  const titleKey = templateKey(post.title);
+  const captionKey = templateKey("", post.baseCaption);
   const windowMs = REPEAT_WINDOW_DAYS * 86_400_000;
   const others = await withUser(userId, (tx) =>
     tx
-      .select({ postId: schema.posts.id, title: schema.posts.title, caption: schema.posts.baseCaption, connectionId: schema.postTargets.connectionId, status: schema.postTargets.status, scheduledAt: schema.postTargets.scheduledAt, publishedAt: schema.postTargets.publishedAt })
+      .select({ postId: schema.posts.id, title: schema.posts.title, caption: schema.posts.baseCaption, mediaAssetId: schema.posts.mediaAssetId, connectionId: schema.postTargets.connectionId, status: schema.postTargets.status, scheduledAt: schema.postTargets.scheduledAt, publishedAt: schema.postTargets.publishedAt })
       .from(schema.postTargets)
       .innerJoin(schema.posts, eq(schema.posts.id, schema.postTargets.postId))
       .where(
@@ -195,12 +196,15 @@ async function marketProblems(
   );
   const flagged = new Set<string>();
   for (const o of others) {
-    if (!o.connectionId || flagged.has(o.connectionId) || templateKey(o.title, o.caption) !== key) continue;
+    if (!o.connectionId || flagged.has(o.connectionId)) continue;
+    const sameVideo = !!post.mediaAssetId && o.mediaAssetId === post.mediaAssetId;
+    const sameText = templateKey(o.title) === titleKey && templateKey("", o.caption) === captionKey;
+    if (!sameVideo && !sameText) continue;
     flagged.add(o.connectionId);
     const c = conns.find((x) => x.id === o.connectionId);
     const at = o.publishedAt ?? o.scheduledAt;
     problems.push(
-      `${c ? displayName(c) : "This account"}: "${post.title}" repeats "${o.title}"${at ? ` (${o.status === "published" ? "posted" : "scheduled"} ${at.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}. Use a different video idea, or keep ${REPEAT_WINDOW_DAYS} days between them.`,
+      `${c ? displayName(c) : "This account"}: "${post.title}" repeats "${o.title}"${at ? ` (${o.status === "published" ? "posted" : "scheduled"} ${at.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}. Use a different video or caption, or keep ${REPEAT_WINDOW_DAYS} days between them.`,
     );
   }
   return problems;
