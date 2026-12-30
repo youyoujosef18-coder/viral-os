@@ -79,7 +79,7 @@ export default function PublishingPage() {
           <DataTable rows={rows} columns={cols} rowKey={(p) => p.id} searchable={(p) => `${p.title} ${p.baseCaption}`} onRowClick={(p) => setDetailId(p.id)} initialSort={{ key: "when", dir: "desc" }} empty={<EmptyState icon={Send} title={statusFilter ? `No ${statusLabel(statusFilter).toLowerCase()} posts` : "No posts yet"} description="Create a post, attach a video or image, choose your connected accounts and publish or schedule." action={<Button variant="primary" onClick={() => setComposer("new")}>New post</Button>} />} />
         )}
       </Panel>
-      {composer && <Composer post={composer === "new" ? null : composer} projectId={params.get("project")} onClose={() => { setComposer(null); if (params.get("new")) router.replace("/publishing"); }} onSaved={(id) => setDetailId(id)} />}
+      {composer && <Composer post={composer === "new" ? null : composer} projectId={params.get("project")} prefill={composer === "new" ? { mediaId: params.get("media"), title: params.get("title"), caption: params.get("caption") } : undefined} onClose={() => { setComposer(null); if (params.get("new")) router.replace("/publishing"); }} onSaved={(id) => setDetailId(id)} />}
       {detailId && <PostDetailDialog id={detailId} onClose={() => { setDetailId(null); if (params.get("post")) router.replace("/publishing"); }} onEdit={(p) => { setDetailId(null); setComposer(p); }} />}
     </div>
   );
@@ -103,12 +103,12 @@ function defaultsFor(c: Connection, marketTags?: string[] | null): TargetDraft {
   return { connectionId: c.id, platform: c.platform, title: "", caption: "", hashtags, privacy, options, thumbnailAssetId: null, customCaption: false };
 }
 
-function Composer({ post, projectId, onClose, onSaved }: { post: Post | null; projectId: string | null; onClose: () => void; onSaved: (id: string) => void }) {
+function Composer({ post, projectId, prefill, onClose, onSaved }: { post: Post | null; projectId: string | null; prefill?: { mediaId: string | null; title: string | null; caption: string | null }; onClose: () => void; onSaved: (id: string) => void }) {
   const { data: me } = useMe();
   const { data: connections } = useConnections();
-  const [title, setTitle] = React.useState(post?.title ?? "");
-  const [caption, setCaption] = React.useState(post?.baseCaption ?? "");
-  const [mediaId, setMediaId] = React.useState<string | null>(post?.mediaAssetId ?? null);
+  const [title, setTitle] = React.useState(post?.title ?? prefill?.title?.slice(0, 200) ?? "");
+  const [caption, setCaption] = React.useState(post?.baseCaption ?? prefill?.caption ?? "");
+  const [mediaId, setMediaId] = React.useState<string | null>(post?.mediaAssetId ?? (prefill?.mediaId && /^[0-9a-f-]{36}$/i.test(prefill.mediaId) ? prefill.mediaId : null));
   const [media, setMedia] = React.useState<MediaAsset | null>(null);
   const [thumbId, setThumbId] = React.useState<string | null>(post?.thumbnailAssetId ?? null);
   const [targets, setTargets] = React.useState<TargetDraft[]>(

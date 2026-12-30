@@ -52,7 +52,9 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           {g.group && <p className="mb-1 px-2.5 text-[12px] font-medium text-faint">{g.group}</p>}
           <ul className="space-y-0.5">
             {g.items.map((item) => {
-              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const under = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+              // A page that has its own, more specific item (Niches → Stickman videos) highlights only that one.
+              const active = under(item.href) && !ALL_NAV.some((o) => o.href.startsWith(`${item.href}/`) && under(o.href));
               return (
                 <li key={item.href}>
                   <Link

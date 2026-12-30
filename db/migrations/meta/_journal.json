@@ -141,6 +141,13 @@
       "when": 1797400300000,
       "tag": "0019_publisher_job_market",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797400400000,
+      "tag": "0020_stickman_projects",
+      "breakpoints": true
     }
   ]
 }

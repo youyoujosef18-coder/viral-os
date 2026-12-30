@@ -1000,6 +1000,32 @@ export const clips = pgTable(
   (t) => [index("clips_job_idx").on(t.jobId, t.rank), index("clips_status_idx").on(t.status)],
 );
 
+/** A video in the Stickman niche, directed with the stickman-video-director module (Niches → Stickman videos). */
+export const stickmanProjects = pgTable(
+  "stickman_projects",
+  {
+    id: id(),
+    userId: userId(),
+    title: text("title").notNull(),
+    /** The module's style id, A1–A10 (Model Engine) or B1–B10 (Code Engine). */
+    style: text("style").notNull(),
+    engine: text("engine").$type<"A" | "B">().notNull(),
+    ratio: text("ratio").$type<"16:9" | "9:16">().notNull(),
+    durationSeconds: integer("duration_seconds").notNull(),
+    language: text("language").notNull().default("English"),
+    brief: text("brief").notNull(),
+    plan: jsonb("plan").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<"planned" | "rendering" | "ready" | "published">().notNull().default("planned"),
+    /** The finished MP4 in the media library, once rendered or uploaded. */
+    mediaAssetId: uuid("media_asset_id").references(() => mediaAssets.id, { onDelete: "set null" }),
+    generatedBy: text("generated_by"),
+    moduleCommit: text("module_commit"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("stickman_projects_user_idx").on(t.userId, t.updatedAt)],
+);
+
 /** Tables that carry user_id and are protected by owner-only RLS policies. */
 export const USER_OWNED_TABLES = [
   "profiles",
@@ -1033,5 +1059,6 @@ export const USER_OWNED_TABLES = [
   "activity_log",
   "clip_jobs",
   "clips",
+  "stickman_projects",
 ] as const;
 

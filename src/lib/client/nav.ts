@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Microscope, Radar, KeyRound, Swords, Clapperboard, PenLine, ImageIcon, ScanSearch, Scissors,
-  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck, UsersRound, Crown,
+  Send, Workflow, CalendarDays, LineChart, FlaskConical, Bot, FolderOpen, Settings, ShieldCheck, UsersRound, Crown, Shapes, PersonStanding,
 } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; description: string };
@@ -33,6 +33,13 @@ export const NAV: { group: string; items: NavItem[] }[] = [
       { href: "/thumbnails", label: "Thumbnail Lab", icon: ImageIcon, description: "Concepts and readability analysis" },
       { href: "/analyzer", label: "Video Analyzer", icon: ScanSearch, description: "Pre-publish video assessment" },
       { href: "/clips", label: "Clip Studio", icon: Scissors, description: "Turn long videos into captioned short clips" },
+    ],
+  },
+  {
+    group: "Niches",
+    items: [
+      { href: "/niches", label: "Niches", icon: Shapes, description: "Ready-made content niches with their own production module" },
+      { href: "/niches/stickman", label: "Stickman videos", icon: PersonStanding, description: "Niche 1: stickman and whiteboard videos, directed with stickman-video-director" },
     ],
   },
   {
